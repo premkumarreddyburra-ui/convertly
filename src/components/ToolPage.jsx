@@ -68,7 +68,7 @@ function Estimate({ est, inSize, count }) {
       )}
       {size != null && !est.err && (
         <div className="muted small full">
-          {diff <= 0 ? `Saves ${fmtBytes(-diff)}` : `Adds ${fmtBytes(diff)}`}{est.dims ? ` · ${est.dims}` : ''}{count > 1 ? ' · shown for the first file' : ''}
+          {diff <= 0 ? `Saves ${fmtBytes(-diff)}` : `Adds ${fmtBytes(diff)}`}{est.dims ? ` · ${est.dims}` : ''}
         </div>
       )}
       {est.err && <div className="err small full">{est.err}</div>}
@@ -78,7 +78,10 @@ function Estimate({ est, inSize, count }) {
 
 export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const [files, setFiles] = useState([]);
-  const [opt, setOpt] = useState(defaults(tool));
+  const [baseOpt, setBaseOpt] = useState(defaults(tool));
+  const [optList, setOptList] = useState([]); // image tools: one settings object per file
+  const [cur, setCur] = useState(0); // selected file (image tools)
+  const perFile = tool.kind === 'image';
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState('');
@@ -91,9 +94,17 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const [beforeUrl, setBeforeUrl] = useState(null); // displayable original (HEIC converted)
   const [pdfPages, setPdfPages] = useState(null); // { pages, sources }
   const inputRef = useRef(null);
+  const opt = perFile && optList[cur] ? optList[cur] : baseOpt;
+  const setOpt = (fn) => {
+    setResults([]);
+    const apply = (o) => (typeof fn === 'function' ? fn(o) : fn);
+    if (perFile && optList.length) setOptList((l) => l.map((o, i) => (i === cur ? apply(o) : o)));
+    else setBaseOpt(apply);
+  };
   const set = (k) => (v) => setOpt((o) => ({ ...o, [k]: v }));
+  const applyToAll = () => { setResults([]); setOptList((l) => l.map(() => ({ ...opt }))); };
 
-  useEffect(() => { setFiles([]); setResults([]); setOpt(defaults(tool)); setError(''); setPdfPages(null); setSrcImg(null); }, [tool.id]);
+  useEffect(() => { setFiles([]); setResults([]); setBaseOpt(defaults(tool)); setOptList([]); setCur(0); setError(''); setPdfPages(null); setSrcImg(null); }, [tool.id]);
 
   // Prepare previews whenever the file list changes.
   useEffect(() => {
@@ -115,6 +126,11 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
     if (!arr.length) return;
     setResults([]); setError('');
     setFiles((f) => (tool.multi ? [...f, ...arr] : [arr[0]]));
+    if (perFile) {
+      // every new image starts with its own fresh settings
+      setOptList((l) => (tool.multi ? [...l, ...arr.map(() => defaults(tool))] : [defaults(tool)]));
+      setCur((c) => (tool.multi ? files.length : 0));
+    }
     if (tool.accept.startsWith('video')) {
       import('../lib/video.js').then(({ videoMeta }) => videoMeta(arr[0]).then(setVidMeta).catch(() => setVidMeta(null)));
     }
@@ -127,15 +143,22 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   });
 
   const totalIn = files.reduce((s, f) => s + f.size, 0);
-  const firstUrl = useMemo(() => (files[0] ? (isHeic(files[0]) ? beforeUrl : url(files[0])) : null), [files, beforeUrl]);
+  const [heicUrls, setHeicUrls] = useState({});
+  useEffect(() => {
+    files.forEach((f, i) => { if (isHeic(f) && !heicUrls[f.name + f.size]) heicToBlob(f).then((b) => setHeicUrls((m) => ({ ...m, [f.name + f.size]: url(b) }))).catch(() => {}); });
+  }, [files]);
+  const fileUrls = useMemo(() => files.map((f) => (isHeic(f) ? null : url(f))), [files]);
+  const urlOf = (i) => (files[i] ? (isHeic(files[i]) ? heicUrls[files[i].name + files[i].size] || null : fileUrls[i]) : null);
+  const ci = perFile ? Math.min(cur, Math.max(0, files.length - 1)) : 0;
+  const f0 = files[ci];
+  const firstUrl = urlOf(ci);
 
-  const shrinkOnly = tool.id === 'compress-image' || (tool.id === 'resize-image' && opt.dir !== 'up');
-
-  async function makeImage(f, onP = () => {}) {
-    const format = opt.format === 'keep' ? fmtFromMime(f.type) : opt.format;
-    let r = await processImage(f, { format, targetBytes: opt.target, scalePct: opt.scalePct, pad: opt.pad, sharpen: tool.id === 'upscale-image' ? opt.sharpen : 0 }, onP);
+  async function makeImage(f, o, onP = () => {}) {
+    const shrinkOnly = tool.id === 'compress-image' || (tool.id === 'resize-image' && o.dir !== 'up');
+    const format = o.format === 'keep' ? fmtFromMime(f.type) : o.format;
+    let r = await processImage(f, { format, targetBytes: o.target, scalePct: o.scalePct, pad: o.pad, sharpen: tool.id === 'upscale-image' ? o.sharpen : 0 }, onP);
     // Compress must never make a file bigger.
-    if (shrinkOnly && r.blob.size >= f.size) r = await processImage(f, { format, targetBytes: Math.round(f.size * 0.85), scalePct: opt.scalePct }, () => {});
+    if (shrinkOnly && r.blob.size >= f.size) r = await processImage(f, { format, targetBytes: Math.round(f.size * 0.85), scalePct: o.scalePct }, () => {});
     return { ...r, format };
   }
 
@@ -150,29 +173,41 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
     return blob;
   }
 
-  // ---- Live estimate: re-run on the first file whenever options change ----
-  const [est, setEst] = useState(null); // { loading, size, dims, err, key, data }
-  const estKey = files[0] ? JSON.stringify([files[0].name, files[0].size, files[0].lastModified, opt]) : null;
+  // ---- Live estimates: each file with its own settings; selected file first ----
+  const [ests, setEsts] = useState({}); // key -> { size, dims, data, err }
   const canEstimate = (tool.kind === 'image' || tool.kind === 'pdf-resize') && files.length > 0;
+  const optFor = (i) => (perFile ? optList[i] || baseOpt : baseOpt);
+  const keyFor = (i) => (files[i] ? JSON.stringify([tool.id, files[i].name, files[i].size, files[i].lastModified, optFor(i)]) : null);
+  const keys = files.map((_, i) => keyFor(i));
+  const curKey = keys[ci];
   useEffect(() => {
-    if (!canEstimate) { setEst(null); return; }
+    if (!canEstimate) return;
+    const order = [ci, ...files.map((_, i) => i).filter((i) => i !== ci)].filter((i) => tool.kind === 'image' || i === 0);
+    const next = order.find((i) => keys[i] && !ests[keys[i]]);
+    if (next == null) return;
     let live = true;
-    setEst((e) => ({ ...(e || {}), loading: true, err: null }));
+    const k = keys[next];
     const t = setTimeout(async () => {
       try {
+        let v;
         if (tool.kind === 'image') {
-          const r = await makeImage(files[0]);
-          if (live) setEst({ loading: false, size: r.blob.size, dims: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}`, key: estKey, data: r });
+          const r = await makeImage(files[next], optFor(next));
+          v = { size: r.blob.size, dims: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}`, data: r };
         } else {
           const b = await makePdf(files[0]);
-          if (live) setEst({ loading: false, size: b.size, key: estKey, data: b });
+          v = { size: b.size, data: b };
         }
-      } catch (e) { if (live) setEst({ loading: false, err: e.message }); }
-    }, 350);
+        if (live) setEsts((m) => ({ ...m, [k]: v }));
+      } catch (e) { if (live) setEsts((m) => ({ ...m, [k]: { err: e.message } })); }
+    }, next === ci ? 350 : 50);
     return () => { live = false; clearTimeout(t); };
-  }, [estKey, canEstimate]);
+  }, [JSON.stringify(keys), ci, ests, canEstimate]);
+  const lastEst = useRef(null);
+  if (ests[curKey]) lastEst.current = ests[curKey];
+  const est = canEstimate ? (ests[curKey] ? { ...ests[curKey], loading: false } : { size: lastEst.current?.size, loading: true }) : null;
 
   const estPreview = useMemo(() => (est?.data?.blob ? url(est.data.blob) : null), [est?.data]);
+  const sizeLabel = (i) => { const e = ests[keys[i]]; return e?.size != null ? e.size : null; };
 
   async function run() {
     setBusy(true); setError(''); setResults([]); setProgress(0); setStatus('Working…');
@@ -184,7 +219,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
           setStatus(`Optimising ${f.name} (${i + 1}/${files.length})`);
-          const r = i === 0 && est?.key === estKey && est.data ? est.data : await makeImage(f, (p) => prog((i + p) / files.length));
+          const r = ests[keys[i]]?.data || await makeImage(f, optFor(i), (p) => prog((i + p) / files.length));
           const format = r.format;
           out.push({ name: `${baseName(f.name)}.${format}`, blob: r.blob, inSize: f.size, before: isHeic(f) ? url(await heicToBlob(f)) : url(f), after: url(r.blob), cmp: 'image', info: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}` });
         }
@@ -204,7 +239,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
       } else if (k === 'pdf-resize') {
         const { firstPagePreview } = await import('../lib/pdf.js');
         setStatus('Re-rendering pages and searching for the best quality at your size…');
-        const blob = est?.key === estKey && est.data ? est.data : await makePdf(files[0], prog);
+        const blob = ests[keys[0]]?.data || await makePdf(files[0], prog);
         const name = `${baseName(files[0].name)}-${opt.target ? fmtBytes(opt.target).replace(' ', '') : 'compressed'}.pdf`;
         out.push({ name, blob, inSize: files[0].size, before: await firstPagePreview(files[0]), after: await firstPagePreview(new File([blob], 'x.pdf')), cmp: 'image', info: 'Page 1 preview' });
       } else if (k === 'pdf-to-img') {
@@ -255,7 +290,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
         const playable = ['mp4', 'webm', 'mov'].includes(opt.format);
         out.push({ name: `${baseName(files[0].name)}.${opt.format}`, blob, inSize: files[0].size, before: playable ? url(files[0]) : null, after: playable ? url(blob) : null, cmp: playable ? 'video' : null, icon: opt.format === 'mp3' ? '🎵' : '🎥' });
       }
-      setResults(out); setSel(0); setProgress(1); setStatus('');
+      setResults(out); setSel(perFile ? ci : 0); setProgress(1); setStatus('');
       if (user) {
         const h = JSON.parse(localStorage.getItem('cv_history_' + user.email) || '[]');
         h.unshift({ tool: tool.title, files: out.map((o) => o.name), at: Date.now() });
@@ -311,13 +346,28 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
               </>
             ) : (
               <div className="file-list" onClick={(e) => e.stopPropagation()}>
-                {files.map((f, i) => (
-                  <div className="file-row" key={i}>
-                    <span className="fname">{f.name}</span>
-                    <span className="muted">{fmtBytes(f.size)}</span>
-                    <button className="x sm" onClick={() => { setFiles(files.filter((_, j) => j !== i)); setResults([]); }}>×</button>
-                  </div>
-                ))}
+                {perFile && files.length > 1 && <div className="muted small">Click an image to set its own size. Each image is compressed separately.</div>}
+                {files.map((f, i) => {
+                  const e = sizeLabel(i);
+                  const removeAt = (ev) => {
+                    ev.stopPropagation();
+                    setFiles(files.filter((_, j) => j !== i)); setResults([]);
+                    if (perFile) { setOptList((l) => l.filter((_, j) => j !== i)); setCur((c) => (c > i ? c - 1 : Math.min(c, files.length - 2))); }
+                  };
+                  return perFile ? (
+                    <div className={`file-row pick ${i === ci ? 'on' : ''}`} key={i} onClick={() => { setCur(i); setSel(i); }}>
+                      {urlOf(i) ? <img className="fthumb" src={urlOf(i)} alt="" /> : <span className="fthumb">🖼</span>}
+                      <span className="fname">{f.name}<small className="muted">{fmtBytes(f.size)} → {e != null ? <b className={e <= f.size ? 'good' : 'upc'}>{fmtBytes(e)}</b> : '…'}</small></span>
+                      <button className="x sm" onClick={removeAt}>×</button>
+                    </div>
+                  ) : (
+                    <div className="file-row" key={i}>
+                      <span className="fname">{f.name}</span>
+                      <span className="muted">{fmtBytes(f.size)}</span>
+                      <button className="x sm" onClick={removeAt}>×</button>
+                    </div>
+                  );
+                })}
                 <button className="btn ghost sm" onClick={() => inputRef.current.click()}>{tool.multi ? '+ Add more' : 'Replace file'}</button>
               </div>
             )}
@@ -325,16 +375,22 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
 
           {files.length > 0 && (
             <div className="options">
+              {perFile && files.length > 1 && (
+                <div className="editing">Settings for <b>{f0?.name}</b> <span className="muted">({ci + 1} of {files.length})</span>
+                  <button className="btn ghost sm" onClick={applyToAll}>Apply these settings to all {files.length}</button>
+                </div>
+              )}
               {isImg && (
                 <Field label="Output format">
                   <Seg value={opt.format} onChange={set('format')} options={[...(tool.id === 'convert-image' ? [] : [['keep', 'Same as input']]), ...Object.entries(IMAGE_FORMATS).map(([k, v]) => [k, v.label])]} />
+                  {tool.id !== 'upscale-image' && <div className="note" style={{ marginTop: 6 }}>Tip: at the same KB, WEBP looks sharper than JPG and AVIF sharpest (AVIF is slower). Many forms accept only JPG.</div>}
                 </Field>
               )}
               {showTarget && (
-                <SizeTarget inputSize={files[0].size} kind={isVid ? 'video' : 'image'} value={opt.target} onChange={set('target')}
-                  dirs={dirs} dir={opt.dir || 'down'} onDir={(d) => setOpt((o) => ({ ...o, dir: d, target: d === 'up' ? (sizeUpDefault(files[0].size)) : null }))} />
+                <SizeTarget key={ci} inputSize={f0.size} kind={isVid ? 'video' : 'image'} value={opt.target} onChange={set('target')}
+                  dirs={dirs} dir={opt.dir || 'down'} onDir={(d) => setOpt((o) => ({ ...o, dir: d, target: d === 'up' ? (sizeUpDefault(f0.size)) : null }))} />
               )}
-              {isImg && opt.target && opt.target > files[0].size && (opt.format === 'jpg' || (opt.format === 'keep' && files[0].type === 'image/jpeg')) && (
+              {isImg && opt.target && opt.target > f0.size && (opt.format === 'jpg' || (opt.format === 'keep' && f0.type === 'image/jpeg')) && (
                 <label className="check"><input type="checkbox" checked={opt.pad} onChange={(e) => set('pad')(e.target.checked)} /> Hit the exact size (useful for form uploads that need a minimum KB)</label>
               )}
               {tool.id === 'upscale-image' && <>
@@ -419,13 +475,13 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 </>}
               </>}
 
-              {canEstimate && <Estimate est={est} inSize={files[0].size} count={files.length} />}
-              {tool.id === 'compress-video' && files[0] && (
+              {canEstimate && <Estimate est={est} inSize={f0.size} />}
+              {tool.id === 'compress-video' && f0 && (
                 <div className="estimate">
-                  <div><span className="muted">Original</span><b>{fmtBytes(files[0].size)}</b></div>
+                  <div><span className="muted">Original</span><b>{fmtBytes(f0.size)}</b></div>
                   <div className="arrow">→</div>
                   <div><span className="muted">Expected</span><b>{opt.target ? `≈ ${fmtBytes(opt.target)}` : '30–60% smaller'}</b></div>
-                  {opt.target && <div className="delta down">−{Math.round((1 - opt.target / files[0].size) * 100)}%</div>}
+                  {opt.target && <div className="delta down">−{Math.round((1 - opt.target / f0.size) * 100)}%</div>}
                   {!opt.target && <div className="muted small full">Pick a size above for an exact result.</div>}
                 </div>
               )}
@@ -452,7 +508,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
           {!results.length && !(tool.kind === 'form' && srcImg) && !(tool.kind === 'pdf-organize' && files.length) && (
             tool.kind === 'image' && firstUrl && estPreview ? (
               <>
-                <CompareSlider before={firstUrl} after={estPreview} beforeLabel={`Before · ${fmtBytes(files[0].size)}`} afterLabel={`Preview · ${fmtBytes(est.size)}`} />
+                <CompareSlider before={firstUrl} after={estPreview} beforeLabel={`Before · ${fmtBytes(f0.size)}`} afterLabel={`Preview · ${fmtBytes(est.size)}`} />
                 <div className="muted small center">Live preview of the result. Press the button below the options to finish and download.</div>
               </>
             ) : files.length && firstUrl && (tool.accept.startsWith('image') || tool.accept.startsWith('video')) ? (
@@ -472,7 +528,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
           )}
           {r && <>
             {r.cmp ? (
-              <CompareSlider before={r.before} after={r.after} type={r.cmp} beforeLabel={`Before · ${fmtBytes(r.inSize ?? files[0]?.size)}`} afterLabel={`After · ${fmtBytes(r.blob.size)}`} />
+              <CompareSlider before={r.before} after={r.after} type={r.cmp} beforeLabel={`Before · ${fmtBytes(r.inSize ?? f0?.size)}`} afterLabel={`After · ${fmtBytes(r.blob.size)}`} />
             ) : r.preview ? (
               <div className="preview-only"><img src={r.preview} alt="" /></div>
             ) : (
@@ -492,7 +548,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
             {results.length > 1 && (
               <div className="thumbs">
                 {results.map((x, i) => (
-                  <button key={i} className={`thumb ${i === sel ? 'on' : ''}`} onClick={() => setSel(i)} title={x.name}>
+                  <button key={i} className={`thumb ${i === sel ? 'on' : ''}`} onClick={() => { setSel(i); if (perFile) setCur(i); }} title={x.name}>
                     {(x.after || x.preview) ? <img src={x.preview || x.after} alt="" /> : <span>{i + 1}</span>}
                     <small>{fmtBytes(x.blob.size)}</small>
                   </button>

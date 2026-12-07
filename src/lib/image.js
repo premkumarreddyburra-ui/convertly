@@ -1,9 +1,15 @@
 import { loadImage, canvasToBlob } from './util.js';
+import { encodeCanvas } from './encoders.js';
+import { ssim, lumaOf } from './ssim.js';
+
+// Engine switches (the benchmark page flips these to compare old vs new).
+export const ENGINE = { mozjpeg: true, smartPick: true };
 
 export const IMAGE_FORMATS = {
   jpg: { mime: 'image/jpeg', label: 'JPG', lossy: true },
   png: { mime: 'image/png', label: 'PNG', lossy: false },
   webp: { mime: 'image/webp', label: 'WEBP', lossy: true },
+  avif: { mime: 'image/avif', label: 'AVIF', lossy: true },
 };
 
 // Decode any browser-readable image (JPG, PNG, WEBP, GIF first frame, BMP, SVG, AVIF…)
@@ -53,21 +59,57 @@ export function drawScaled(src, w, h, background) {
   return out;
 }
 
-async function encode(src, scale, fmt, q) {
-  const f = IMAGE_FORMATS[fmt];
-  const c = drawScaled(src, src.width * scale, src.height * scale, fmt === 'jpg' ? '#ffffff' : null);
-  const blob = await canvasToBlob(c, f.mime, f.lossy ? q : undefined);
-  return { blob, width: c.width, height: c.height, quality: q, scale };
+// Resampled pixels are cached per (image, scale, background) so the quality search
+// only re-encodes. Shrunk images get a light sharpen to restore crispness.
+const prepCache = new WeakMap();
+function prepare(src, scale, fmt) {
+  let m = prepCache.get(src);
+  if (!m) prepCache.set(src, (m = new Map()));
+  const key = `${scale.toFixed(4)}|${fmt === 'jpg' || fmt === 'avif' ? 'w' : 'a'}`;
+  if (!m.has(key)) {
+    const c = drawScaled(src, src.width * scale, src.height * scale, fmt === 'jpg' ? '#ffffff' : null);
+    if (ENGINE.smartPick && scale < 0.95) sharpen(c, 0.22);
+    m.set(key, { canvas: c, data: c.getContext('2d').getImageData(0, 0, c.width, c.height) });
+  }
+  return m.get(key);
+}
+
+async function encode(src, scale, fmt, q, fast = false) {
+  const p = prepare(src, scale, fmt);
+  let blob;
+  if (fmt === 'jpg' && (!ENGINE.mozjpeg || fast)) blob = await canvasToBlob(p.canvas, 'image/jpeg', q);
+  else blob = await encodeCanvas(p.canvas, fmt, q, p.data);
+  return { blob, width: p.canvas.width, height: p.canvas.height, quality: q, scale };
+}
+
+// Quality score of an encoded result vs the source, compared at a common size.
+const EVAL = 384;
+const refCache = new WeakMap();
+function evalSize(src) { const k = Math.min(1, EVAL / Math.max(src.width, src.height)); return [Math.max(8, Math.round(src.width * k)), Math.max(8, Math.round(src.height * k))]; }
+function lumaAt(img, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+  x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, w, h);
+  return lumaOf(x.getImageData(0, 0, w, h));
+}
+export async function scoreBlob(src, blob) {
+  const [w, h] = evalSize(src);
+  if (!refCache.has(src)) refCache.set(src, lumaAt(drawScaled(src, w * 2, h * 2), w, h));
+  const bmp = await createImageBitmap(blob);
+  // decode at full result size, then sample down the same way as the reference
+  const big = document.createElement('canvas'); big.width = w * 2; big.height = h * 2;
+  const bx = big.getContext('2d'); bx.imageSmoothingQuality = 'high'; bx.drawImage(bmp, 0, 0, w * 2, h * 2);
+  return ssim(refCache.get(src), lumaAt(big, w, h), w, h);
 }
 
 // Largest quality at this scale whose output fits under target.
-async function bestQualityUnder(src, scale, fmt, target) {
+async function bestQualityUnder(src, scale, fmt, target, fast = false) {
   let lo = 0.05, hi = 0.95, best = null;
-  const top = await encode(src, scale, fmt, hi);
+  const top = await encode(src, scale, fmt, hi, fast);
   if (top.blob.size <= target) return top;
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 6; i++) {
     const mid = (lo + hi) / 2;
-    const r = await encode(src, scale, fmt, mid);
+    const r = await encode(src, scale, fmt, mid, fast);
     if (r.blob.size <= target) { best = r; lo = mid; } else hi = mid;
   }
   return best;
@@ -122,23 +164,43 @@ export async function processImage(file, opts, onProgress = () => {}) {
     sharpen(c, opts.sharpen);
     onProgress(0.8);
     const f = IMAGE_FORMATS[fmt];
-    r = { blob: await canvasToBlob(c, f.mime, f.lossy ? 0.95 : undefined), width: c.width, height: c.height, quality: 0.95, scale: base };
+    r = { blob: await encodeCanvas(c, fmt, 0.95), width: c.width, height: c.height, quality: 0.95, scale: base };
   } else if (!target) {
     onProgress(0.5);
-    r = await encode(src, base, fmt, 0.9);
+    r = await encode(src, base, fmt, fmt === 'jpg' && ENGINE.mozjpeg ? 0.85 : 0.9); // MozJPEG q85 ≈ visually lossless
   } else if (!IMAGE_FORMATS[fmt].lossy) {
     // PNG: only dimensions change size.
     r = await fitByScale(src, fmt, target, base, onProgress);
   } else {
     const probe = await encode(src, base, fmt, 0.95);
     if (probe.blob.size > target) {
-      // Reduce. Prefer keeping resolution while quality >= 0.5
-      const scales = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.22, 0.15, 0.1, 0.06];
-      for (let i = 0; i < scales.length; i++) {
-        onProgress((i + 1) / scales.length);
-        const cand = await bestQualityUnder(src, base * scales[i], fmt, target);
-        if (cand && (cand.quality >= 0.5 || i === scales.length - 1)) { r = cand; break; }
-        if (cand && !r) r = cand; // keep a fallback
+      if (ENGINE.smartPick) {
+        // Try several resolutions, each at the highest quality that fits, and keep the
+        // one that measures closest to the original (SSIM). Stops once it gets worse.
+        const scales = [1, 0.85, 0.72, 0.6, 0.5, 0.42, 0.35, 0.28, 0.22, 0.17, 0.12, 0.08, 0.05];
+        let bestScore = -1, worse = 0;
+        for (let i = 0; i < scales.length; i++) {
+          onProgress((i + 1) / scales.length);
+          // Pick the resolution with the fast built-in JPEG encoder, then do the final
+          // encode with MozJPEG at that resolution (it fits more quality in the same KB).
+          const fast = fmt === 'jpg' && ENGINE.mozjpeg;
+          const cand = await bestQualityUnder(src, base * scales[i], fmt, target, fast);
+          if (!cand) continue;
+          if (cand.quality >= 0.9 && !r) { r = cand; break; } // already near-lossless at full size
+          const score = await scoreBlob(src, cand.blob);
+          if (score > bestScore) { bestScore = score; r = { ...cand, score }; worse = 0; }
+          else if (++worse >= 2) break;
+        }
+        if (r && fmt === 'jpg' && ENGINE.mozjpeg) r = (await bestQualityUnder(src, r.scale, fmt, target)) || r;
+      } else {
+        // Legacy: keep resolution while quality >= 0.5
+        const scales = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.22, 0.15, 0.1, 0.06];
+        for (let i = 0; i < scales.length; i++) {
+          onProgress((i + 1) / scales.length);
+          const cand = await bestQualityUnder(src, base * scales[i], fmt, target);
+          if (cand && (cand.quality >= 0.5 || i === scales.length - 1)) { r = cand; break; }
+          if (cand && !r) r = cand;
+        }
       }
       r = r || (await encode(src, base * 0.05, fmt, 0.3));
     } else {

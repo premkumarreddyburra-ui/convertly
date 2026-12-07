@@ -272,3 +272,13 @@ footer { text-align: center; padding: 24px; }
 .estimate .delta { margin-left: auto; }
 .estimate .full { width: 100%; }
 .chip .pct { font-size: 12px; opacity: .65; }
+
+/* Per-image list */
+.file-row.pick { cursor: pointer; border: 1.5px solid transparent; }
+.file-row.pick.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--chip)); }
+.fthumb { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; flex: none; display: grid; place-items: center; background: var(--card); }
+.fname small { display: block; font-weight: 500; font-size: 12px; }
+.fname .good { color: #16a34a; } .fname .upc { color: #a855f7; }
+html[data-theme='glass'] .fname .good { color: #86efac; } html[data-theme='glass'] .fname .upc { color: #e9d5ff; }
+.editing { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; padding: 10px 12px; border-radius: 12px; background: var(--chip); }
+.editing .btn { margin-left: auto; }
