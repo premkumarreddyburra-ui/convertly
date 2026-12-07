@@ -138,6 +138,12 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   };
 
   useEffect(() => {
+    const stop = (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); };
+    window.addEventListener('dragover', stop); window.addEventListener('drop', stop);
+    return () => { window.removeEventListener('dragover', stop); window.removeEventListener('drop', stop); };
+  }, []);
+
+  useEffect(() => {
     const onPaste = (e) => { const fl = e.clipboardData?.files; if (fl?.length) addFiles(fl); };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
@@ -320,7 +326,12 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const dirs = ['resize-image', 'resize-pdf'].includes(tool.id) ? ['down', 'up'] : ['down'];
 
   return (
-    <section className="tool-page">
+    <section
+      className={`tool-page ${drag ? 'page-drag' : ''}`}
+      onDragOver={(e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!drag) setDrag(true); } }}
+      onDragLeave={(e) => { if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) setDrag(false); }}
+      onDrop={(e) => { e.preventDefault(); setDrag(false); if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); }}
+    >
       <button className="back" onClick={onBack}>← All tools</button>
       <div className="tool-head">
         <span className="tool-icon big">{tool.icon}</span>
@@ -335,9 +346,6 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
           <input ref={inputRef} type="file" hidden accept={tool.accept} multiple={!!tool.multi} onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
           {!accordion && <div
             className={`drop ${drag ? 'drag' : ''} ${files.length ? 'has' : ''}`}
-            onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-            onDragLeave={() => setDrag(false)}
-            onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}
             onClick={() => inputRef.current.click()}
           >
             {!files.length ? (
@@ -503,6 +511,13 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
         <div className="card pane result">
           {accordion ? (
             <div className="acc">
+              {tool.multi && (
+                <div className={`add-drop ${drag ? 'drag' : ''}`} role="button" tabIndex={0}
+                  onClick={() => inputRef.current.click()} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && inputRef.current.click()}>
+                  <span className="add-plus">＋</span>
+                  <span><b>{drag ? 'Drop to add these images' : 'Add images'}</b><small className="muted">Click to choose, or drag and drop images here</small></span>
+                </div>
+              )}
               {files.length > 1 && <div className="muted small">Click an image to open it and set its own size on the left. Each image is compressed separately.</div>}
               {files.map((f, i) => {
                 const k = keys[i]; const e = ests[k]; const res = results[i]; const open = i === ci;
@@ -550,7 +565,6 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 );
               })}
               <div className="dl-row">
-                {tool.multi && <button className="btn ghost sm" onClick={() => inputRef.current.click()}>+ Add more images</button>}
                 {results.length > 1 && <button className="btn primary" onClick={downloadAll}>⬇ Download all ({results.length}) as ZIP</button>}
                 {results.length > 0 && !user && <button className="btn link" onClick={onNeedAuth}>Sign up to keep a history</button>}
               </div>

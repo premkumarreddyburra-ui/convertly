@@ -296,3 +296,13 @@ html[data-theme='glass'] .fname .good { color: #86efac; } html[data-theme='glass
 @media (prefers-reduced-motion: reduce) { .acc-body { animation: none; } }
 .acc-body .compare { max-height: 420px; }
 .pane > input[type='file'] + .options { margin-top: 0; }
+
+/* Add images (top of list) — click or drop */
+.add-drop { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 2px dashed var(--accent); border-radius: 14px; cursor: pointer;
+  background: color-mix(in srgb, var(--accent) 6%, transparent); position: sticky; top: 76px; z-index: 5; backdrop-filter: blur(10px); transition: background .15s, transform .15s; }
+.add-drop:hover, .add-drop:focus-visible { background: color-mix(in srgb, var(--accent) 12%, var(--card)); outline: none; }
+.add-drop.drag { background: color-mix(in srgb, var(--accent) 22%, var(--card)); transform: scale(1.01); }
+.add-drop b { display: block; font-size: 15px; }
+.add-drop small { font-size: 13px; }
+.add-plus { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 20px; font-weight: 800; background: linear-gradient(135deg, var(--accent), var(--accent2)); flex: none; }
+.page-drag .workspace { outline: 2px dashed var(--accent); outline-offset: 8px; border-radius: 20px; }
