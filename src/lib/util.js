@@ -30,26 +30,24 @@ export function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-// Size presets shown for a given input size. Shows reduce options below the
-// input and increase options above it, so the user can go either way.
-const IMG_STEPS = [...[10, 20, 30, 50, 100, 150, 200, 300, 500].map((k) => k * KB), ...[1, 2, 5, 10].map((m) => m * MB)];
-const VID_STEPS = [1, 2, 5, 8, 10, 15, 25, 50, 100, 200, 500].map((m) => m * MB);
+// Size presets. 'down' = reduce, 'up' = increase.
+const IMG_DOWN = [10, 20, 30, 50, 100, 150, 200, 300, 500].map((k) => k * KB).concat([1, 2, 5].map((m) => m * MB));
+const IMG_UP = [50, 100, 200, 300, 500].map((k) => k * KB).concat([1, 2, 5, 10, 20].map((m) => m * MB));
+const VID_DOWN = [1, 2, 5, 8, 10, 15, 25, 50, 100, 200, 500].map((m) => m * MB);
 
 export function sizePresets(inputSize, kind = 'image') {
-  const steps = kind === 'video' ? VID_STEPS : IMG_STEPS;
-  let down = steps.filter((s) => s < inputSize * 0.95);
+  let down;
   if (kind === 'video') {
-    // add relative options so short clips still get useful choices
     const rel = [0.75, 0.5, 0.25].map((k) => Math.round((inputSize * k) / (0.1 * MB)) * 0.1 * MB).filter((s) => s >= 0.1 * MB);
-    down = [...new Set([...down, ...rel])].sort((a, b) => a - b);
+    down = [...new Set([...VID_DOWN.filter((s) => s < inputSize * 0.95), ...rel])].sort((a, b) => a - b).slice(-6).reverse();
+  } else {
+    // Always offer the common form limits that are below the file size.
+    down = IMG_DOWN.filter((s) => s < inputSize * 0.95).slice(-6).reverse();
   }
-  down = down.slice(-5);
-  // Increase presets roughly 2x, 5x, 10x the input (e.g. 100 KB -> 200 KB, 500 KB, 1 MB)
-  const mults = kind === 'video' ? [1.5, 2] : [2, 5, 10];
-  const up = [...new Set(mults.map((m) => steps.find((s) => s >= inputSize * m)).filter(Boolean))];
-  const labels = { [10 * MB]: 'Discord', [25 * MB]: 'Email', [8 * MB]: '' };
+  const up = kind === 'video' ? [] : IMG_UP.filter((s) => s > inputSize * 1.1).slice(0, 6);
+  const labels = { [10 * MB]: 'Discord', [25 * MB]: 'Email' };
   const mk = (s, dir) => ({ bytes: s, dir, label: `${dir === 'down' ? 'Under' : 'Up to'} ${fmtBytes(s)}`, hint: kind === 'video' ? labels[s] || '' : '' });
-  return { down: down.reverse().map((s) => mk(s, 'down')), up: up.map((s) => mk(s, 'up')) };
+  return { down: down.map((s) => mk(s, 'down')), up: up.map((s) => mk(s, 'up')) };
 }
 
 export function loadImage(src) {

@@ -2,6 +2,7 @@ import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { jsPDF } from 'jspdf';
 import { canvasToBlob } from './util.js';
+import { encodeCanvas } from './encoders.js';
 import { decodeImage, drawScaled } from './image.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -65,44 +66,60 @@ export async function imagesToPdf(files, { pageSize = 'fit', margin = 0 }, onPro
 }
 
 // Rebuild a PDF from page images at a given scale/quality.
-async function buildRasterPdf(pages, q) {
+async function buildRasterPdf(pages, q, fast = false) {
   let pdf;
   for (const p of pages) {
     const orient = p.wPt > p.hPt ? 'l' : 'p';
     if (!pdf) pdf = new jsPDF({ unit: 'pt', format: [p.wPt, p.hPt], orientation: orient, compress: true });
     else pdf.addPage([p.wPt, p.hPt], orient);
-    const jpg = new Uint8Array(await (await canvasToBlob(p.canvas, 'image/jpeg', q)).arrayBuffer());
-    pdf.addImage(jpg, 'JPEG', 0, 0, p.wPt, p.hPt, undefined, 'NONE');
+    let jpgBlob;
+    if (fast) jpgBlob = await canvasToBlob(p.canvas, 'image/jpeg', q);
+    else {
+      p.data ||= p.canvas.getContext('2d').getImageData(0, 0, p.canvas.width, p.canvas.height);
+      jpgBlob = await encodeCanvas(p.canvas, 'jpg', q, p.data); // MozJPEG
+    }
+    pdf.addImage(new Uint8Array(await jpgBlob.arrayBuffer()), 'JPEG', 0, 0, p.wPt, p.hPt, undefined, 'NONE');
   }
   return pdf.output('blob');
 }
 
 /**
- * Compress (or enlarge) a PDF to a target size by re-rendering pages as
- * high-quality JPEGs. Searches render resolution and JPEG quality.
+ * Compress (or enlarge) a PDF to a target size by re-rendering pages as JPEGs.
+ * Phase 1 picks the render resolution quickly with the browser encoder;
+ * phase 2 re-encodes at that resolution with MozJPEG, which fits more quality in the same KB.
  */
 export async function resizePdf(file, { targetBytes }, onProgress) {
   const doc = await openPdf(file);
-  const scales = targetBytes && targetBytes > file.size ? [3, 2.5, 2] : [2, 1.6, 1.3, 1.1, 0.9, 0.75, 0.6, 0.5, 0.4];
-  let fallback = null;
-  for (let si = 0; si < scales.length; si++) {
-    const pages = [];
-    for (let i = 1; i <= doc.numPages; i++) pages.push(await renderPage(doc, i, scales[si]));
-    if (!targetBytes) { onProgress?.(1); return buildRasterPdf(pages, 0.8); }
-    let lo = 0.1, hi = 0.95, best = null;
-    const top = await buildRasterPdf(pages, hi);
-    if (top.size <= targetBytes) best = top;
+  const render = async (sc) => { const ps = []; for (let i = 1; i <= doc.numPages; i++) ps.push(await renderPage(doc, i, sc)); return ps; };
+  if (!targetBytes) { const ps = await render(2); onProgress?.(1); return buildRasterPdf(ps, 0.8); }
+  const scales = targetBytes > file.size ? [3, 2.5, 2] : [2, 1.6, 1.3, 1.1, 0.9, 0.75, 0.6, 0.5, 0.4];
+  let pick = null, fallback = null;
+  for (let si = 0; si < scales.length && !pick; si++) {
+    const pages = await render(scales[si]);
+    let lo = 0.1, hi = 0.95, bestQ = null;
+    if ((await buildRasterPdf(pages, hi, true)).size <= targetBytes) bestQ = hi;
     else for (let k = 0; k < 6; k++) {
       const mid = (lo + hi) / 2;
-      const b = await buildRasterPdf(pages, mid);
-      if (b.size <= targetBytes) { best = b; lo = mid; } else hi = mid;
+      if ((await buildRasterPdf(pages, mid, true)).size <= targetBytes) { bestQ = mid; lo = mid; } else hi = mid;
     }
-    onProgress?.((si + 1) / scales.length);
-    if (best && (lo >= 0.45 || best === top)) return best;
-    if (best && !fallback) fallback = best;
-    if (!best && fallback) return fallback;
+    onProgress?.(((si + 1) / scales.length) * 0.7);
+    if (bestQ != null && bestQ >= 0.3) pick = { pages, q: bestQ };
+    else if (bestQ != null && !fallback) fallback = { pages, q: bestQ };
+    else if (bestQ == null && fallback) pick = fallback;
   }
-  return fallback || buildRasterPdf([await renderPage(doc, 1, 0.3)], 0.3);
+  pick ||= fallback;
+  if (!pick) return buildRasterPdf(await render(0.3), 0.3);
+  // Phase 2: MozJPEG at the chosen resolution, quality searched upward from the fast result.
+  let best = await buildRasterPdf(pick.pages, pick.q);
+  if (best.size > targetBytes) best = await buildRasterPdf(pick.pages, pick.q * 0.85);
+  let lo = pick.q, hi = 0.95;
+  for (let k = 0; k < 4; k++) {
+    const mid = (lo + hi) / 2;
+    const b = await buildRasterPdf(pick.pages, mid);
+    if (b.size <= targetBytes) { best = b; lo = mid; } else hi = mid;
+    onProgress?.(0.7 + (k + 1) * 0.075);
+  }
+  return best;
 }
 
 // Extract text lines per page for PDF -> Word.
@@ -131,4 +148,21 @@ export async function extractText(file) {
     pages.push(lines.filter((l) => l.text.trim()));
   }
   return { pages, doc };
+}
+
+// Grow a PDF to an exact size by inserting comment lines before "startxref"
+// (comments are ignored by readers and object offsets stay valid).
+export async function padPdf(blob, target) {
+  const extra = target - blob.size;
+  if (extra < 4) return blob;
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const tail = new TextDecoder('latin1').decode(buf.subarray(Math.max(0, buf.length - 2048)));
+  const at = tail.lastIndexOf('startxref');
+  if (at < 0) return blob;
+  const cut = buf.length - (tail.length - at);
+  const pad = new Uint8Array(extra).fill(0x20);
+  for (let i = 0; i < extra; i += 80) pad[i] = 0x25; // '%'
+  for (let i = 79; i < extra; i += 80) pad[i] = 0x0a;
+  pad[extra - 1] = 0x0a;
+  return new Blob([buf.subarray(0, cut), pad, buf.subarray(cut)], { type: 'application/pdf' });
 }

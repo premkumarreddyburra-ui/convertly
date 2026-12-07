@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 // Drag the handle to reveal before (left) vs after (right). Works for images and videos.
-export default function CompareSlider({ before, after, type = 'image', beforeLabel = 'Before', afterLabel = 'After' }) {
+// The box takes the image's own shape (no empty bands) and is capped at maxH; use Zoom for detail.
+export default function CompareSlider({ before, after, type = 'image', beforeLabel = 'Before', afterLabel = 'After', maxH = 460 }) {
+  const [ratio, setRatio] = useState(4 / 3);
   const [pos, setPos] = useState(50);
   const [zoom, setZoom] = useState(1);
   const box = useRef(null);
@@ -38,18 +40,21 @@ export default function CompareSlider({ before, after, type = 'image', beforeLab
   }, [type, before, after]);
 
   const media = type === 'video'
-    ? (p) => <video ref={p.vref} src={p.src} muted={p.muted} playsInline loop controls={p.controls} className="cmp-media" style={{ transform: `scale(${zoom})` }} />
-    : (p) => <img src={p.src} alt="" className="cmp-media" draggable={false} style={{ transform: `scale(${zoom})` }} />;
+    ? (p) => <video ref={p.vref} src={p.src} muted={p.muted} playsInline loop controls={p.controls} className="cmp-media" style={{ transform: `scale(${zoom})` }}
+        onLoadedMetadata={p.measure ? (e) => e.target.videoWidth && setRatio(e.target.videoWidth / e.target.videoHeight) : undefined} />
+    : (p) => <img src={p.src} alt="" className="cmp-media" draggable={false} style={{ transform: `scale(${zoom})` }}
+        onLoad={p.measure ? (e) => e.target.naturalWidth && setRatio(e.target.naturalWidth / e.target.naturalHeight) : undefined} />;
 
   return (
     <div className="compare-wrap">
       <div
         className="compare"
         ref={box}
+        style={{ aspectRatio: String(ratio), width: `min(100%, ${Math.round(maxH * ratio)}px)` }}
         onMouseDown={(e) => { dragging.current = true; move(e.clientX); }}
         onTouchStart={(e) => { dragging.current = true; move(e.touches[0].clientX); }}
       >
-        {media({ src: before, vref: vb, muted: true, controls: false })}
+        {media({ src: before, vref: vb, muted: true, controls: false, measure: true })}
         <div className="cmp-after" style={{ clipPath: `inset(0 0 0 ${pos}%)` }}>
           {media({ src: after, vref: va, muted: true })}
         </div>
