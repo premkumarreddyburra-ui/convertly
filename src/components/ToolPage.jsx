@@ -165,7 +165,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   async function makeImage(f, o, onP = () => {}) {
     const shrinkOnly = tool.id === 'compress-image' || (tool.id === 'resize-image' && o.dir !== 'up');
     const format = o.format === 'keep' ? fmtFromMime(f.type) : o.format;
-    let r = await processImage(f, { format, targetBytes: o.target, scalePct: o.scalePct, pad: o.pad, sharpen: tool.id === 'upscale-image' ? o.sharpen : 0 }, onP);
+    let r = await processImage(f, { format, targetBytes: o.target, scalePct: o.scalePct, pad: o.pad, grow: tool.id === 'resize-image' && o.dir === 'up', sharpen: tool.id === 'upscale-image' ? o.sharpen : 0 }, onP);
     // Compress must never make a file bigger.
     if (shrinkOnly && r.blob.size >= f.size) r = await processImage(f, { format, targetBytes: Math.round(f.size * 0.85), scalePct: o.scalePct }, () => {});
     return { ...r, format };

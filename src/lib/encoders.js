@@ -27,14 +27,36 @@ async function avifEncode(imageData, q) {
   return new Blob([buf], { type: 'image/avif' });
 }
 
+let webpWasm = null;
+async function webpEncode(imageData, q) {
+  if (!webpWasm) webpWasm = import('@jsquash/webp/encode.js').then((m) => m.default);
+  const encode = await webpWasm;
+  const buf = await encode(imageData, { quality: Math.round(Math.max(1, Math.min(100, q * 100))), method: 4 });
+  return new Blob([buf], { type: 'image/webp' });
+}
+
+// Safari can't make WebP from a canvas: it silently returns a PNG instead,
+// which ignores quality. Detect that once and use the WASM encoder there.
+let nativeWebp = null;
+function canNativeWebp() {
+  if (nativeWebp === null) {
+    try { const c = document.createElement('canvas'); c.width = c.height = 2; nativeWebp = c.toDataURL('image/webp', 0.5).startsWith('data:image/webp'); } catch { nativeWebp = false; }
+    if (!nativeWebp) console.warn('[Convertly] Browser cannot encode WebP; using the WASM WebP encoder.');
+  }
+  return nativeWebp;
+}
+
 let mozBroken = false;
 export async function encodeCanvas(canvas, fmt, q, imageData) {
   if (fmt === 'jpg' && !mozBroken) {
     try {
       return await mozEncode(imageData || canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height), q);
-    } catch (e) { console.warn('MozJPEG unavailable, using browser encoder', e); mozBroken = true; }
+    } catch (e) { console.warn('[Convertly] MozJPEG unavailable, using browser encoder', e); mozBroken = true; }
   }
+  if (fmt === 'webp' && !canNativeWebp()) return webpEncode(imageData || canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height), q);
   if (fmt === 'avif') return avifEncode(imageData || canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height), q);
   const mime = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[fmt];
-  return canvasToBlob(canvas, mime, fmt === 'png' ? undefined : q);
+  const blob = await canvasToBlob(canvas, mime, fmt === 'png' ? undefined : q);
+  if (blob && blob.type !== mime) console.warn(`[Convertly] Browser returned ${blob.type} instead of ${mime}`);
+  return blob;
 }

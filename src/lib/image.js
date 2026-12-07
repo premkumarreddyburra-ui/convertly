@@ -83,7 +83,9 @@ async function encode(src, scale, fmt, q, fast = false) {
 }
 
 // Quality score of an encoded result vs the source, compared at a common size.
-const EVAL = 384;
+// Compare at (up to) the real display size, so detail lost by shrinking the
+// image is visible to the score; a small compare size hides it and over-prefers downscaling.
+const EVAL = 1024;
 const refCache = new WeakMap();
 function evalSize(src) { const k = Math.min(1, EVAL / Math.max(src.width, src.height)); return [Math.max(8, Math.round(src.width * k)), Math.max(8, Math.round(src.height * k))]; }
 function lumaAt(img, w, h) {
@@ -170,7 +172,7 @@ export async function processImage(file, opts, onProgress = () => {}) {
     r = await encode(src, base, fmt, fmt === 'jpg' && ENGINE.mozjpeg ? 0.85 : 0.9); // MozJPEG q85 ≈ visually lossless
   } else if (!IMAGE_FORMATS[fmt].lossy) {
     // PNG: only dimensions change size.
-    r = await fitByScale(src, fmt, target, base, onProgress);
+    r = await fitByScale(src, fmt, target, base, onProgress, !!opts.grow);
   } else {
     const probe = await encode(src, base, fmt, 0.95);
     if (probe.blob.size > target) {
@@ -187,8 +189,11 @@ export async function processImage(file, opts, onProgress = () => {}) {
           const cand = await bestQualityUnder(src, base * scales[i], fmt, target, fast);
           if (!cand) continue;
           if (cand.quality >= 0.9 && !r) { r = cand; break; } // already near-lossless at full size
+          // Keep full resolution while quality is still good; shrink only as a last resort.
+          if (i === 0 && cand.quality >= 0.5) { r = cand; break; }
           const score = await scoreBlob(src, cand.blob);
-          if (score > bestScore) { bestScore = score; r = { ...cand, score }; worse = 0; }
+          // A smaller size must be clearly better to win (ties keep the larger image).
+          if (score > bestScore + (r ? 0.004 : 0)) { bestScore = score; r = { ...cand, score }; worse = 0; }
           else if (++worse >= 2) break;
         }
         if (r && fmt === 'jpg' && ENGINE.mozjpeg) r = (await bestQualityUnder(src, r.scale, fmt, target)) || r;
@@ -203,6 +208,9 @@ export async function processImage(file, opts, onProgress = () => {}) {
         }
       }
       r = r || (await encode(src, base * 0.05, fmt, 0.3));
+    } else if (!opts.grow) {
+      // Already under the target at top quality: never enlarge when compressing.
+      r = probe;
     } else {
       // Increase: upscale until close to target at top quality.
       r = probe;
@@ -228,9 +236,37 @@ export async function processImage(file, opts, onProgress = () => {}) {
   return { ...r, srcWidth: src.width, srcHeight: src.height };
 }
 
-async function fitByScale(src, fmt, target, base, onProgress) {
-  let lo = 0.02, hi = 6, best = null;
+// PNG to a KB target. Like TinyPNG: first reduce colours (palette quantisation,
+// visually near-identical) at full size; only shrink dimensions if that's not enough.
+let upng = null;
+async function pngQuant(src, scale, colors) {
+  if (!upng) upng = import('upng-js').then((m) => m.default || m);
+  const U = await upng;
+  const p = prepare(src, scale, 'png');
+  const buf = U.encode([p.data.data.buffer.slice(0)], p.canvas.width, p.canvas.height, colors);
+  return { blob: new Blob([buf], { type: 'image/png' }), width: p.canvas.width, height: p.canvas.height, quality: colors / 256, scale };
+}
+
+async function fitByScale(src, fmt, target, base, onProgress, grow = false) {
   const first = await encode(src, base, fmt);
+  if (first.blob.size <= target && !grow) return first;
+  if (fmt === 'png' && first.blob.size > target) {
+    for (const colors of [256, 128, 64]) {
+      onProgress(colors === 256 ? 0.2 : colors === 128 ? 0.35 : 0.5);
+      const q = await pngQuant(src, base, colors);
+      if (q.blob.size <= target) return q;
+    }
+    // Still too big: keep 256 colours and shrink dimensions just enough.
+    let lo = 0.05, hi = 1, best = null;
+    for (let i = 0; i < 8; i++) {
+      onProgress(0.5 + i / 16);
+      const mid = (lo + hi) / 2;
+      const t = await pngQuant(src, base * mid, 256);
+      if (t.blob.size <= target) { best = t; lo = mid; } else hi = mid;
+    }
+    return best || pngQuant(src, base * 0.05, 64);
+  }
+  let lo = 0.02, hi = grow ? 6 : 1, best = null;
   if (first.blob.size <= target) { best = first; lo = 1; } else hi = 1;
   for (let i = 0; i < 9; i++) {
     onProgress(i / 9);
