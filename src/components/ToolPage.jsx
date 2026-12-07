@@ -97,7 +97,8 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const inputRef = useRef(null);
   const opt = perFile && optList[cur] ? optList[cur] : baseOpt;
   const setOpt = (fn) => {
-    setResults([]);
+    if (perFile && optList.length) setResults((r) => { const n = [...r]; delete n[cur]; return n; });
+    else setResults([]);
     const apply = (o) => (typeof fn === 'function' ? fn(o) : fn);
     if (perFile && optList.length) setOptList((l) => l.map((o, i) => (i === cur ? apply(o) : o)));
     else setBaseOpt(apply);
@@ -217,19 +218,21 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const estPreview = useMemo(() => (est?.data?.blob ? url(est.data.blob) : null), [est?.data]);
   const sizeLabel = (i) => { const e = ests[keys[i]]; return e?.size != null ? e.size : null; };
 
-  async function run() {
-    setBusy(true); setError(''); setResults([]); setProgress(0); setStatus('Working…');
+  async function run(only) {
+    const one = perFile && typeof only === 'number';
+    setBusy(true); setError(''); if (!perFile) setResults([]); setProgress(0); setStatus('Working…');
     const prog = (p) => setProgress(p);
-    const out = [];
+    const out = perFile && one ? [...results] : [];
     try {
       const k = tool.kind;
       if (k === 'image') {
-        for (let i = 0; i < files.length; i++) {
-          const f = files[i];
-          setStatus(`Optimising ${f.name} (${i + 1}/${files.length})`);
-          const r = ests[keys[i]]?.data || await makeImage(f, optFor(i), (p) => prog((i + p) / files.length));
+        const idx = one ? [only] : files.map((_, i) => i);
+        for (let n = 0; n < idx.length; n++) {
+          const i = idx[n]; const f = files[i];
+          setStatus(`Optimising ${f.name}${idx.length > 1 ? ` (${n + 1}/${idx.length})` : ''}`);
+          const r = ests[keys[i]]?.data || await makeImage(f, optFor(i), (p) => prog((n + p) / idx.length));
           const format = r.format;
-          out.push({ name: `${baseName(f.name)}.${format}`, blob: r.blob, inSize: f.size, before: isHeic(f) ? url(await heicToBlob(f)) : url(f), after: url(r.blob), cmp: 'image', info: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}` });
+          out[i] = ({ name: `${baseName(f.name)}.${format}`, blob: r.blob, inSize: f.size, before: isHeic(f) ? url(await heicToBlob(f)) : url(f), after: url(r.blob), cmp: 'image', info: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}` });
         }
       } else if (k === 'form') {
         setStatus('Fitting your photo to the size and KB range…');
@@ -301,7 +304,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
       setResults(out); setSel(perFile ? ci : 0); setProgress(1); setStatus('');
       if (user) {
         const h = JSON.parse(localStorage.getItem('cv_history_' + user.email) || '[]');
-        h.unshift({ tool: tool.title, files: out.map((o) => o.name), at: Date.now() });
+        h.unshift({ tool: tool.title, files: out.filter(Boolean).map((o) => o.name), at: Date.now() });
         localStorage.setItem('cv_history_' + user.email, JSON.stringify(h.slice(0, 50)));
       }
     } catch (e) {
@@ -313,13 +316,15 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   }
 
   async function downloadAll() {
-    if (results.length === 1) return download(results[0].blob, results[0].name);
+    const done = results.filter(Boolean);
+    if (done.length === 1) return download(done[0].blob, done[0].name);
     const zip = new JSZip();
-    results.forEach((r) => zip.file(r.name, r.blob));
+    done.forEach((r) => zip.file(r.name, r.blob));
     download(await zip.generateAsync({ type: 'blob' }), `${tool.id}-${Date.now()}.zip`);
   }
 
   const r = results[sel];
+  const doneCount = results.filter(Boolean).length;
   const isImg = tool.kind === 'image';
   const isVid = tool.kind === 'video';
   const showTarget = (isImg && !['convert-image', 'upscale-image', 'heic-to-jpg'].includes(tool.id)) || tool.kind === 'pdf-resize' || tool.id === 'compress-video';
@@ -386,7 +391,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
           {files.length > 0 && (
             <div className="options">
               {accordion && (
-                <div className="editing">Settings for <b>{f0?.name}</b>{files.length > 1 && <span className="muted"> ({ci + 1} of {files.length})</span>}</div>
+                <div className="editing" title={f0?.name}><span className="ed-label">Settings for <b>{f0?.name}</b></span>{files.length > 1 && <span className="muted ed-count">({ci + 1} of {files.length})</span>}</div>
               )}
               {isImg && (
                 <Field label="Output format">
@@ -494,9 +499,21 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                   {!opt.target && <div className="muted small full">Pick a size above for an exact result.</div>}
                 </div>
               )}
-              <button className="btn primary wide go" disabled={busy || !files.length || (tool.kind === 'form' && !srcImg) || (tool.kind === 'pdf-organize' && !pdfPages)} onClick={run}>
-                {busy ? 'Working…' : dirs.length > 1 ? (opt.dir === 'up' ? `↑ Increase size${accordion && files.length > 1 ? ` (${files.length} images)` : ''} →` : `↓ Decrease size${accordion && files.length > 1 ? ` (${files.length} images)` : ''} →`) : accordion && files.length > 1 ? `${tool.title.replace(/ image.*$/i, '')} ${files.length} images →` : `${tool.title} →`}
-              </button>
+              {(() => {
+                const dis = busy || !files.length || (tool.kind === 'form' && !srcImg) || (tool.kind === 'pdf-organize' && !pdfPages);
+                const verb = dirs.length > 1 ? (opt.dir === 'up' ? '↑ Increase size' : '↓ Decrease size') : tool.id === 'upscale-image' ? 'Upscale' : tool.id === 'convert-image' || tool.id === 'heic-to-jpg' ? 'Convert' : tool.id === 'form-photo' ? null : 'Compress';
+                if (accordion && files.length > 1 && verb) return (
+                  <div className="go-pair">
+                    <button className="btn primary wide go" disabled={dis} onClick={() => run(ci)}>{busy ? 'Working…' : `${verb} this image →`}</button>
+                    <button className="btn ghost wide go" disabled={dis} onClick={() => run()}>{busy ? 'Working…' : `${verb} all ${files.length} images`}</button>
+                  </div>
+                );
+                return (
+                  <button className="btn primary wide go" disabled={dis} onClick={() => run()}>
+                    {busy ? 'Working…' : dirs.length > 1 ? `${verb} →` : `${tool.title} →`}
+                  </button>
+                );
+              })()}
               {busy && (
                 <div className="progress">
                   <div className="bar"><div style={{ width: `${Math.round(progress * 100)}%` }} /></div>
@@ -523,7 +540,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 const k = keys[i]; const e = ests[k]; const res = results[i]; const open = i === ci;
                 const removeAt = (ev) => {
                   ev.stopPropagation();
-                  setFiles(files.filter((_, j) => j !== i)); setResults([]);
+                  setFiles(files.filter((_, j) => j !== i)); setResults((r) => { const n = [...r]; n.splice(i, 1); return n; });
                   setOptList((l) => l.filter((_, j) => j !== i)); setCur((c) => (c > i ? c - 1 : Math.min(c, files.length - 2)));
                 };
                 const outSize = res ? res.blob.size : e?.size;
@@ -547,7 +564,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                               <div className={`delta ${res.blob.size <= f.size ? 'down' : 'up'}`}>{res.blob.size <= f.size ? '−' : '+'}{Math.abs(Math.round((1 - res.blob.size / f.size) * 100))}%</div>
                               {res.info && <div className="muted small info">{res.info}</div>}
                             </div>
-                            <button className="btn primary" onClick={() => download(res.blob, res.name)}>⬇ Download {res.name}</button>
+                            <button className="btn primary dl-btn" title={res.name} onClick={() => download(res.blob, res.name)}><span className="dl-ico">⬇</span><span className={`dl-label ${res.name.length > 60 ? "xlong" : res.name.length > 34 ? "long" : ""}`}>Download {res.name}</span></button>
                           </>
                         ) : (
                           <>
@@ -565,8 +582,8 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 );
               })}
               <div className="dl-row">
-                {results.length > 1 && <button className="btn primary" onClick={downloadAll}>⬇ Download all ({results.length}) as ZIP</button>}
-                {results.length > 0 && !user && <button className="btn link" onClick={onNeedAuth}>Sign up to keep a history</button>}
+                {doneCount > 1 && <button className="btn primary dl-btn" onClick={downloadAll}><span className="dl-ico">⬇</span><span className="dl-label">Download all ({doneCount}) as ZIP</span></button>}
+                {doneCount > 0 && !user && <button className="btn link" onClick={onNeedAuth}>Sign up to keep a history</button>}
               </div>
             </div>
           ) : <>

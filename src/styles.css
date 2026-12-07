@@ -53,9 +53,9 @@ html[data-theme='dark'] .bg-orbs i:nth-child(2) { background: #0ea5e9; }
 .topbar {
   position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 24px;
   padding: 14px 32px; backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%);
-  background: color-mix(in srgb, var(--bg) 70%, transparent); border-bottom: 1px solid var(--card-border);
+  background: var(--bg); border-bottom: 1px solid var(--card-border);
 }
-html[data-theme='glass'] .topbar { background: rgba(40, 24, 110, .45); }
+html[data-theme='glass'] .topbar { background: rgb(44, 26, 112); }
 .logo { font-weight: 800; font-size: 20px; display: flex; align-items: center; gap: 10px; letter-spacing: -.02em; }
 .logo-mark { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent2)); font-size: 18px; }
 .nav { display: flex; gap: 22px; font-weight: 500; font-size: 15px; }
@@ -299,7 +299,7 @@ html[data-theme='glass'] .fname .good { color: #86efac; } html[data-theme='glass
 
 /* Add images (top of list) — click or drop */
 .add-drop { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 2px dashed var(--accent); border-radius: 14px; cursor: pointer;
-  background: color-mix(in srgb, var(--accent) 6%, transparent); position: sticky; top: 76px; z-index: 5; backdrop-filter: blur(10px); transition: background .15s, transform .15s; }
+  background: color-mix(in srgb, var(--accent) 6%, var(--card)); transition: background .15s, transform .15s; }
 .add-drop:hover, .add-drop:focus-visible { background: color-mix(in srgb, var(--accent) 12%, var(--card)); outline: none; }
 .add-drop.drag { background: color-mix(in srgb, var(--accent) 22%, var(--card)); transform: scale(1.01); }
 .add-drop b { display: block; font-size: 15px; }
@@ -319,3 +319,20 @@ html[data-theme='glass'] .fname .good { color: #86efac; } html[data-theme='glass
 .acc-body .estimate .full { width: auto; flex: 1 1 100%; font-size: 12px; }
 .acc-body .preview-only img { max-height: 270px; }
 .acc .add-drop { padding: 10px 14px; }
+
+/* Long text never leaves its box */
+.btn { max-width: 100%; min-width: 0; }
+.dl-btn { justify-content: flex-start; gap: 10px; text-align: left; }
+.dl-btn .dl-ico { flex: none; font-size: 1.05em; }
+.dl-btn .dl-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-btn .dl-label.long { font-size: 13.5px; }
+.acc-body .dl-btn { width: 100%; }
+.editing { flex-wrap: nowrap; min-width: 0; }
+.editing .ed-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editing .ed-count { flex: none; }
+.go-pair { display: grid; gap: 8px; }
+.go-pair .btn { white-space: normal; line-height: 1.25; }
+.stats > div { min-width: 0; overflow-wrap: anywhere; }
+.chip, .seg button { overflow-wrap: anywhere; }
+.options, .pane { min-width: 0; }
+.dl-btn .dl-label.xlong { font-size: 12.5px; }
