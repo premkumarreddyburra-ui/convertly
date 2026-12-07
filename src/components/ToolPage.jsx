@@ -82,6 +82,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const [optList, setOptList] = useState([]); // image tools: one settings object per file
   const [cur, setCur] = useState(0); // selected file (image tools)
   const perFile = tool.kind === 'image';
+  const accordionOn = perFile; // image tools: list on the right, settings on the left
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState('');
@@ -151,6 +152,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const urlOf = (i) => (files[i] ? (isHeic(files[i]) ? heicUrls[files[i].name + files[i].size] || null : fileUrls[i]) : null);
   const ci = perFile ? Math.min(cur, Math.max(0, files.length - 1)) : 0;
   const f0 = files[ci];
+  const accordion = accordionOn && files.length > 0;
   const firstUrl = urlOf(ci);
 
   async function makeImage(f, o, onP = () => {}) {
@@ -330,14 +332,14 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
 
       <div className="workspace">
         <div className="card pane">
-          <div
+          <input ref={inputRef} type="file" hidden accept={tool.accept} multiple={!!tool.multi} onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+          {!accordion && <div
             className={`drop ${drag ? 'drag' : ''} ${files.length ? 'has' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
             onDragLeave={() => setDrag(false)}
             onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}
             onClick={() => inputRef.current.click()}
           >
-            <input ref={inputRef} type="file" hidden accept={tool.accept} multiple={!!tool.multi} onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
             {!files.length ? (
               <>
                 <div className="drop-icon">⬆</div>
@@ -371,14 +373,12 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 <button className="btn ghost sm" onClick={() => inputRef.current.click()}>{tool.multi ? '+ Add more' : 'Replace file'}</button>
               </div>
             )}
-          </div>
+          </div>}
 
           {files.length > 0 && (
             <div className="options">
-              {perFile && files.length > 1 && (
-                <div className="editing">Settings for <b>{f0?.name}</b> <span className="muted">({ci + 1} of {files.length})</span>
-                  <button className="btn ghost sm" onClick={applyToAll}>Apply these settings to all {files.length}</button>
-                </div>
+              {accordion && (
+                <div className="editing">Settings for <b>{f0?.name}</b>{files.length > 1 && <span className="muted"> ({ci + 1} of {files.length})</span>}</div>
               )}
               {isImg && (
                 <Field label="Output format">
@@ -475,7 +475,8 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 </>}
               </>}
 
-              {canEstimate && <Estimate est={est} inSize={f0.size} />}
+              {canEstimate && !accordion && <Estimate est={est} inSize={f0.size} />}
+              {accordion && files.length > 1 && <button className="btn ghost sm" onClick={applyToAll}>⟳ Apply these settings to all {files.length} images</button>}
               {tool.id === 'compress-video' && f0 && (
                 <div className="estimate">
                   <div><span className="muted">Original</span><b>{fmtBytes(f0.size)}</b></div>
@@ -486,7 +487,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 </div>
               )}
               <button className="btn primary wide go" disabled={busy || !files.length || (tool.kind === 'form' && !srcImg) || (tool.kind === 'pdf-organize' && !pdfPages)} onClick={run}>
-                {busy ? 'Working…' : dirs.length > 1 ? (opt.dir === 'up' ? '↑ Increase size →' : '↓ Decrease size →') : `${tool.title} →`}
+                {busy ? 'Working…' : dirs.length > 1 ? (opt.dir === 'up' ? `↑ Increase size${accordion && files.length > 1 ? ` (${files.length} images)` : ''} →` : `↓ Decrease size${accordion && files.length > 1 ? ` (${files.length} images)` : ''} →`) : accordion && files.length > 1 ? `${tool.title.replace(/ image.*$/i, '')} ${files.length} images →` : `${tool.title} →`}
               </button>
               {busy && (
                 <div className="progress">
@@ -500,6 +501,61 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
         </div>
 
         <div className="card pane result">
+          {accordion ? (
+            <div className="acc">
+              {files.length > 1 && <div className="muted small">Click an image to open it and set its own size on the left. Each image is compressed separately.</div>}
+              {files.map((f, i) => {
+                const k = keys[i]; const e = ests[k]; const res = results[i]; const open = i === ci;
+                const removeAt = (ev) => {
+                  ev.stopPropagation();
+                  setFiles(files.filter((_, j) => j !== i)); setResults([]);
+                  setOptList((l) => l.filter((_, j) => j !== i)); setCur((c) => (c > i ? c - 1 : Math.min(c, files.length - 2)));
+                };
+                const outSize = res ? res.blob.size : e?.size;
+                return (
+                  <div key={i} className={`acc-item ${open ? 'open' : ''}`}>
+                    <div className="acc-row" onClick={() => { setCur(i); setSel(i); }}>
+                      {urlOf(i) ? <img className="fthumb" src={urlOf(i)} alt="" /> : <span className="fthumb">🖼</span>}
+                      <span className="fname">{f.name}<small className="muted">{fmtBytes(f.size)} → {outSize != null ? <b className={outSize <= f.size ? 'good' : 'upc'}>{fmtBytes(outSize)}</b> : '…'}{res ? ' · done' : ''}</small></span>
+                      <button className="x sm" title="Remove" onClick={removeAt}>×</button>
+                      <span className="chev">{open ? '▾' : '▸'}</span>
+                    </div>
+                    {open && (
+                      <div className="acc-body">
+                        {res ? (
+                          <>
+                            <CompareSlider before={res.before} after={res.after} beforeLabel={`Before · ${fmtBytes(f.size)}`} afterLabel={`After · ${fmtBytes(res.blob.size)}`} />
+                            <div className="stats">
+                              <div><span className="muted">Original</span><b>{fmtBytes(f.size)}</b></div>
+                              <div className="arrow">→</div>
+                              <div><span className="muted">Result</span><b>{fmtBytes(res.blob.size)}</b></div>
+                              <div className={`delta ${res.blob.size <= f.size ? 'down' : 'up'}`}>{res.blob.size <= f.size ? '−' : '+'}{Math.abs(Math.round((1 - res.blob.size / f.size) * 100))}%</div>
+                              {res.info && <div className="muted small info">{res.info}</div>}
+                            </div>
+                            <button className="btn primary" onClick={() => download(res.blob, res.name)}>⬇ Download {res.name}</button>
+                          </>
+                        ) : (
+                          <>
+                            {urlOf(i) && estPreview && e ? (
+                              <CompareSlider before={urlOf(i)} after={estPreview} beforeLabel={`Before · ${fmtBytes(f.size)}`} afterLabel={`Preview · ${fmtBytes(e.size)}`} />
+                            ) : urlOf(i) ? (
+                              <div className="preview-only"><img src={urlOf(i)} alt="" /></div>
+                            ) : null}
+                            <Estimate est={est} inSize={f.size} />
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <div className="dl-row">
+                {tool.multi && <button className="btn ghost sm" onClick={() => inputRef.current.click()}>+ Add more images</button>}
+                {results.length > 1 && <button className="btn primary" onClick={downloadAll}>⬇ Download all ({results.length}) as ZIP</button>}
+                {results.length > 0 && !user && <button className="btn link" onClick={onNeedAuth}>Sign up to keep a history</button>}
+              </div>
+            </div>
+          ) : <>
           {tool.kind === 'form' && srcImg && !results.length && <FormCrop img={srcImg} opt={opt} setOpt={setOpt} />}
           {tool.kind === 'pdf-organize' && files.length > 0 && !results.length && (
             pdfPages ? <PageGrid pages={pdfPages.pages} setPages={(fn) => setPdfPages((d) => ({ ...d, pages: typeof fn === 'function' ? fn(d.pages) : fn }))} />
@@ -560,6 +616,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
               {results.length > 1 && <button className="btn ghost" onClick={downloadAll}>Download all ({results.length}) as ZIP</button>}
               {!user && <button className="btn link" onClick={onNeedAuth}>Sign up to keep a history</button>}
             </div>
+          </>}
           </>}
         </div>
       </div>

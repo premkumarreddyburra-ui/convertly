@@ -282,3 +282,17 @@ footer { text-align: center; padding: 24px; }
 html[data-theme='glass'] .fname .good { color: #86efac; } html[data-theme='glass'] .fname .upc { color: #e9d5ff; }
 .editing { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; padding: 10px 12px; border-radius: 12px; background: var(--chip); }
 .editing .btn { margin-left: auto; }
+
+/* Image list (right side) — the selected image opens with its before/after */
+.acc { display: flex; flex-direction: column; gap: 10px; }
+.acc-item { border: 1.5px solid var(--card-border); border-radius: 14px; background: var(--chip); transition: border-color .2s, box-shadow .2s; }
+.acc-item.open { border-color: var(--accent); background: var(--card); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.acc-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer; }
+.acc-row .fthumb { width: 46px; height: 46px; }
+.acc-row .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.chev { opacity: .6; width: 14px; text-align: center; }
+.acc-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; animation: open .2s ease-out; }
+@keyframes open { from { opacity: 0; transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .acc-body { animation: none; } }
+.acc-body .compare { max-height: 420px; }
+.pane > input[type='file'] + .options { margin-top: 0; }
