@@ -9,13 +9,16 @@ import FormCrop from './FormCrop.jsx';
 import PageGrid from './PageGrid.jsx';
 
 const VIDEO_OUT = { mp4: 'MP4 (H.264)', webm: 'WEBM (VP8)', mov: 'MOV', mkv: 'MKV', avi: 'AVI', mp3: 'MP3 (audio only)' };
+const sizeUpDefault = (n) => [50, 100, 200, 300, 500, 1024, 2048, 5120, 10240].map((k) => k * 1024).find((s) => s > n * 1.1) || n * 2;
 const url = (b) => URL.createObjectURL(b);
 const fmtFromMime = (m) => (m === 'image/png' ? 'png' : m === 'image/webp' ? 'webp' : 'jpg');
 
 function defaults(tool) {
   switch (tool.id) {
     case 'compress-image': return { format: 'keep', target: null, scalePct: 100, pad: true };
-    case 'resize-image': return { format: 'keep', target: null, scalePct: 100, pad: true };
+    case 'resize-image': return { format: 'keep', target: null, scalePct: 100, pad: true, dir: 'down' };
+    case 'upscale-image': return { format: 'keep', target: null, scalePct: 200, sharpen: 0.5 };
+    case 'resize-pdf': return { target: null, dir: 'down' };
     case 'convert-image': return { format: 'png', target: null, scalePct: 100, pad: true };
     case 'heic-to-jpg': return { format: 'jpg', target: null, scalePct: 100, pad: true };
     case 'form-photo': { const p = FORM_PRESETS[0]; return { preset: p.id, w: p.w, h: p.h, min: p.min, max: p.max, zoom: 1, ox: 0, oy: 0, whiten: false }; }
@@ -50,6 +53,28 @@ const Field = ({ label, children, hint }) => (
     {children}
   </div>
 );
+
+function Estimate({ est, inSize, count }) {
+  if (!est) return null;
+  const size = est.size;
+  const diff = size != null ? size - inSize : 0;
+  return (
+    <div className={`estimate ${est.loading ? 'loading' : ''}`}>
+      <div><span className="muted">Original</span><b>{fmtBytes(inSize)}</b></div>
+      <div className="arrow">→</div>
+      <div><span className="muted">{est.loading ? 'Calculating…' : 'Output will be'}</span><b>{size != null ? fmtBytes(size) : '…'}</b></div>
+      {size != null && (
+        <div className={`delta ${diff <= 0 ? 'down' : 'up'}`}>{diff <= 0 ? '−' : '+'}{Math.abs(Math.round((diff / inSize) * 100))}%</div>
+      )}
+      {size != null && !est.err && (
+        <div className="muted small full">
+          {diff <= 0 ? `Saves ${fmtBytes(-diff)}` : `Adds ${fmtBytes(diff)}`}{est.dims ? ` · ${est.dims}` : ''}{count > 1 ? ' · shown for the first file' : ''}
+        </div>
+      )}
+      {est.err && <div className="err small full">{est.err}</div>}
+    </div>
+  );
+}
 
 export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const [files, setFiles] = useState([]);
@@ -104,6 +129,51 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const totalIn = files.reduce((s, f) => s + f.size, 0);
   const firstUrl = useMemo(() => (files[0] ? (isHeic(files[0]) ? beforeUrl : url(files[0])) : null), [files, beforeUrl]);
 
+  const shrinkOnly = tool.id === 'compress-image' || (tool.id === 'resize-image' && opt.dir !== 'up');
+
+  async function makeImage(f, onP = () => {}) {
+    const format = opt.format === 'keep' ? fmtFromMime(f.type) : opt.format;
+    let r = await processImage(f, { format, targetBytes: opt.target, scalePct: opt.scalePct, pad: opt.pad, sharpen: tool.id === 'upscale-image' ? opt.sharpen : 0 }, onP);
+    // Compress must never make a file bigger.
+    if (shrinkOnly && r.blob.size >= f.size) r = await processImage(f, { format, targetBytes: Math.round(f.size * 0.85), scalePct: opt.scalePct }, () => {});
+    return { ...r, format };
+  }
+
+  async function makePdf(f, onP) {
+    const { resizePdf, padPdf } = await import('../lib/pdf.js');
+    let blob = await resizePdf(f, { targetBytes: opt.target }, onP);
+    if (opt.dir !== 'up' && blob.size >= f.size) {
+      blob = await resizePdf(f, { targetBytes: Math.round(f.size * 0.85) }, onP);
+      if (blob.size >= f.size) throw new Error('This PDF is already as small as it can get without losing quality. Try a lower target like "Under 100 KB".');
+    }
+    if (opt.dir === 'up' && opt.target && blob.size < opt.target) blob = await padPdf(blob, opt.target);
+    return blob;
+  }
+
+  // ---- Live estimate: re-run on the first file whenever options change ----
+  const [est, setEst] = useState(null); // { loading, size, dims, err, key, data }
+  const estKey = files[0] ? JSON.stringify([files[0].name, files[0].size, files[0].lastModified, opt]) : null;
+  const canEstimate = (tool.kind === 'image' || tool.kind === 'pdf-resize') && files.length > 0;
+  useEffect(() => {
+    if (!canEstimate) { setEst(null); return; }
+    let live = true;
+    setEst((e) => ({ ...(e || {}), loading: true, err: null }));
+    const t = setTimeout(async () => {
+      try {
+        if (tool.kind === 'image') {
+          const r = await makeImage(files[0]);
+          if (live) setEst({ loading: false, size: r.blob.size, dims: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}`, key: estKey, data: r });
+        } else {
+          const b = await makePdf(files[0]);
+          if (live) setEst({ loading: false, size: b.size, key: estKey, data: b });
+        }
+      } catch (e) { if (live) setEst({ loading: false, err: e.message }); }
+    }, 350);
+    return () => { live = false; clearTimeout(t); };
+  }, [estKey, canEstimate]);
+
+  const estPreview = useMemo(() => (est?.data?.blob ? url(est.data.blob) : null), [est?.data]);
+
   async function run() {
     setBusy(true); setError(''); setResults([]); setProgress(0); setStatus('Working…');
     const prog = (p) => setProgress(p);
@@ -114,9 +184,8 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
         for (let i = 0; i < files.length; i++) {
           const f = files[i];
           setStatus(`Optimising ${f.name} (${i + 1}/${files.length})`);
-          const format = opt.format === 'keep' ? fmtFromMime(f.type) : opt.format;
-          const r = await processImage(f, { format, targetBytes: opt.target, scalePct: opt.scalePct, pad: opt.pad },
-            (p) => prog((i + p) / files.length));
+          const r = i === 0 && est?.key === estKey && est.data ? est.data : await makeImage(f, (p) => prog((i + p) / files.length));
+          const format = r.format;
           out.push({ name: `${baseName(f.name)}.${format}`, blob: r.blob, inSize: f.size, before: isHeic(f) ? url(await heicToBlob(f)) : url(f), after: url(r.blob), cmp: 'image', info: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}` });
         }
       } else if (k === 'form') {
@@ -133,9 +202,9 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
         const { firstPagePreview } = await import('../lib/pdf.js');
         for (const p of parts) out.push({ name: `${baseName(files[0].name)}${tool.id === 'merge-pdf' && files.length > 1 ? '-merged' : ''}${p.suffix}.pdf`, blob: p.blob, inSize: parts.length === 1 ? totalIn : undefined, preview: parts.length <= 30 ? await firstPagePreview(new File([p.blob], 'x.pdf'), 1) : null, icon: '📄' });
       } else if (k === 'pdf-resize') {
-        const { resizePdf, firstPagePreview } = await import('../lib/pdf.js');
+        const { firstPagePreview } = await import('../lib/pdf.js');
         setStatus('Re-rendering pages and searching for the best quality at your size…');
-        const blob = await resizePdf(files[0], { targetBytes: opt.target }, prog);
+        const blob = est?.key === estKey && est.data ? est.data : await makePdf(files[0], prog);
         const name = `${baseName(files[0].name)}-${opt.target ? fmtBytes(opt.target).replace(' ', '') : 'compressed'}.pdf`;
         out.push({ name, blob, inSize: files[0].size, before: await firstPagePreview(files[0]), after: await firstPagePreview(new File([blob], 'x.pdf')), cmp: 'image', info: 'Page 1 preview' });
       } else if (k === 'pdf-to-img') {
@@ -177,8 +246,12 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
       } else if (k === 'video') {
         const { processVideo } = await import('../lib/video.js');
         setStatus('Loading video engine (first time takes a few seconds)…');
-        const blob = await processVideo(files[0], { ...opt, targetBytes: opt.target, height: opt.height || undefined },
+        let blob = await processVideo(files[0], { ...opt, targetBytes: opt.target, height: opt.height || undefined },
           (p) => { setStatus('Encoding video…'); prog(p); });
+        if (tool.id === 'compress-video' && blob.size >= files[0].size) {
+          setStatus('Making it smaller…');
+          blob = await processVideo(files[0], { ...opt, targetBytes: Math.round(files[0].size * 0.8), height: opt.height || undefined }, prog);
+        }
         const playable = ['mp4', 'webm', 'mov'].includes(opt.format);
         out.push({ name: `${baseName(files[0].name)}.${opt.format}`, blob, inSize: files[0].size, before: playable ? url(files[0]) : null, after: playable ? url(blob) : null, cmp: playable ? 'video' : null, icon: opt.format === 'mp3' ? '🎵' : '🎥' });
       }
@@ -206,7 +279,8 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const r = results[sel];
   const isImg = tool.kind === 'image';
   const isVid = tool.kind === 'video';
-  const showTarget = (isImg && tool.id !== 'convert-image') || tool.kind === 'pdf-resize' || isVid;
+  const showTarget = (isImg && !['convert-image', 'upscale-image', 'heic-to-jpg'].includes(tool.id)) || tool.kind === 'pdf-resize' || tool.id === 'compress-video';
+  const dirs = ['resize-image', 'resize-pdf'].includes(tool.id) ? ['down', 'up'] : ['down'];
 
   return (
     <section className="tool-page">
@@ -257,14 +331,23 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 </Field>
               )}
               {showTarget && (
-                <SizeTarget inputSize={files[0].size} kind={isVid ? 'video' : 'image'} value={opt.target} onChange={set('target')} />
+                <SizeTarget inputSize={files[0].size} kind={isVid ? 'video' : 'image'} value={opt.target} onChange={set('target')}
+                  dirs={dirs} dir={opt.dir || 'down'} onDir={(d) => setOpt((o) => ({ ...o, dir: d, target: d === 'up' ? (sizeUpDefault(files[0].size)) : null }))} />
               )}
               {isImg && opt.target && opt.target > files[0].size && (opt.format === 'jpg' || (opt.format === 'keep' && files[0].type === 'image/jpeg')) && (
                 <label className="check"><input type="checkbox" checked={opt.pad} onChange={(e) => set('pad')(e.target.checked)} /> Hit the exact size (useful for form uploads that need a minimum KB)</label>
               )}
-              {isImg && (
-                <Field label="Dimensions" hint={opt.target ? 'size target may adjust this' : 'scale width and height'}>
-                  <Seg value={opt.scalePct} onChange={set('scalePct')} options={[[25, '25%'], [50, '50%'], [75, '75%'], [100, 'Original'], [150, '150%'], [200, '2×'], [400, '4×']]} />
+              {tool.id === 'upscale-image' && <>
+                <Field label="Enlarge by">
+                  <Seg value={opt.scalePct} onChange={set('scalePct')} options={[[150, '1.5×'], [200, '2×'], [300, '3×'], [400, '4×']]} />
+                </Field>
+                <Field label="Sharpness">
+                  <Seg value={opt.sharpen} onChange={set('sharpen')} options={[[0, 'Off'], [0.35, 'Soft'], [0.5, 'Normal'], [0.9, 'Strong']]} />
+                </Field>
+              </>}
+              {isImg && ['compress-image', 'convert-image', 'heic-to-jpg'].includes(tool.id) && (
+                <Field label="Dimensions" hint={opt.target ? 'may be reduced to reach the size' : 'optional: make width and height smaller'}>
+                  <Seg value={opt.scalePct} onChange={set('scalePct')} options={[[25, '25%'], [50, '50%'], [75, '75%'], [100, 'Original']]} />
                 </Field>
               )}
               {tool.kind === 'form' && <>
@@ -336,8 +419,18 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 </>}
               </>}
 
+              {canEstimate && <Estimate est={est} inSize={files[0].size} count={files.length} />}
+              {tool.id === 'compress-video' && files[0] && (
+                <div className="estimate">
+                  <div><span className="muted">Original</span><b>{fmtBytes(files[0].size)}</b></div>
+                  <div className="arrow">→</div>
+                  <div><span className="muted">Expected</span><b>{opt.target ? `≈ ${fmtBytes(opt.target)}` : '30–60% smaller'}</b></div>
+                  {opt.target && <div className="delta down">−{Math.round((1 - opt.target / files[0].size) * 100)}%</div>}
+                  {!opt.target && <div className="muted small full">Pick a size above for an exact result.</div>}
+                </div>
+              )}
               <button className="btn primary wide go" disabled={busy || !files.length || (tool.kind === 'form' && !srcImg) || (tool.kind === 'pdf-organize' && !pdfPages)} onClick={run}>
-                {busy ? 'Working…' : `${tool.title} →`}
+                {busy ? 'Working…' : dirs.length > 1 ? (opt.dir === 'up' ? '↑ Increase size →' : '↓ Decrease size →') : `${tool.title} →`}
               </button>
               {busy && (
                 <div className="progress">
@@ -357,7 +450,12 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
               : <div className="empty"><div className="empty-art">⏳</div><div>Reading pages…</div></div>
           )}
           {!results.length && !(tool.kind === 'form' && srcImg) && !(tool.kind === 'pdf-organize' && files.length) && (
-            files.length && firstUrl && (tool.accept.startsWith('image') || tool.accept.startsWith('video')) ? (
+            tool.kind === 'image' && firstUrl && estPreview ? (
+              <>
+                <CompareSlider before={firstUrl} after={estPreview} beforeLabel={`Before · ${fmtBytes(files[0].size)}`} afterLabel={`Preview · ${fmtBytes(est.size)}`} />
+                <div className="muted small center">Live preview of the result. Press the button below the options to finish and download.</div>
+              </>
+            ) : files.length && firstUrl && (tool.accept.startsWith('image') || tool.accept.startsWith('video')) ? (
               <div className="preview-only">
                 {tool.accept.startsWith('video') ? <video src={firstUrl} controls muted playsInline /> : <img src={firstUrl} alt="" />}
                 <div className="muted small center">Original preview. Pick your options and run.</div>

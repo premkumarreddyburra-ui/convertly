@@ -132,3 +132,20 @@ export async function extractText(file) {
   }
   return { pages, doc };
 }
+
+// Grow a PDF to an exact size by inserting comment lines before "startxref"
+// (comments are ignored by readers and object offsets stay valid).
+export async function padPdf(blob, target) {
+  const extra = target - blob.size;
+  if (extra < 4) return blob;
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const tail = new TextDecoder('latin1').decode(buf.subarray(Math.max(0, buf.length - 2048)));
+  const at = tail.lastIndexOf('startxref');
+  if (at < 0) return blob;
+  const cut = buf.length - (tail.length - at);
+  const pad = new Uint8Array(extra).fill(0x20);
+  for (let i = 0; i < extra; i += 80) pad[i] = 0x25; // '%'
+  for (let i = 79; i < extra; i += 80) pad[i] = 0x0a;
+  pad[extra - 1] = 0x0a;
+  return new Blob([buf.subarray(0, cut), pad, buf.subarray(cut)], { type: 'application/pdf' });
+}

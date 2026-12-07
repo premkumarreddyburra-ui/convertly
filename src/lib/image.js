@@ -115,7 +115,15 @@ export async function processImage(file, opts, onProgress = () => {}) {
     onProgress(1);
     return { ...r, srcWidth: src.width, srcHeight: src.height };
   }
-  if (!target) {
+  if (!target && opts.sharpen) {
+    // Upscale: high-quality resample + light unsharp mask, top quality.
+    onProgress(0.3);
+    const c = drawScaled(src, src.width * base, src.height * base, fmt === 'jpg' ? '#ffffff' : null);
+    sharpen(c, opts.sharpen);
+    onProgress(0.8);
+    const f = IMAGE_FORMATS[fmt];
+    r = { blob: await canvasToBlob(c, f.mime, f.lossy ? 0.95 : undefined), width: c.width, height: c.height, quality: 0.95, scale: base };
+  } else if (!target) {
     onProgress(0.5);
     r = await encode(src, base, fmt, 0.9);
   } else if (!IMAGE_FORMATS[fmt].lossy) {
@@ -169,4 +177,25 @@ async function fitByScale(src, fmt, target, base, onProgress) {
     if (t.blob.size <= target) { best = t; lo = mid; } else hi = mid;
   }
   return best || encode(src, base * 0.02, fmt);
+}
+
+// Unsharp mask (3x3 box blur based). amount ~0.3–0.8
+function sharpen(canvas, amount) {
+  const ctx = canvas.getContext('2d');
+  const { width: w, height: h } = canvas;
+  const img = ctx.getImageData(0, 0, w, h);
+  const s = img.data, o = new Uint8ClampedArray(s);
+  const row = w * 4;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * row + x * 4;
+      for (let c = 0; c < 3; c++) {
+        const k = i + c;
+        const blur = (s[k - row - 4] + s[k - row] + s[k - row + 4] + s[k - 4] + s[k] + s[k + 4] + s[k + row - 4] + s[k + row] + s[k + row + 4]) / 9;
+        o[k] = s[k] + amount * (s[k] - blur);
+      }
+    }
+  }
+  img.data.set(o);
+  ctx.putImageData(img, 0, 0);
 }

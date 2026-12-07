@@ -257,3 +257,18 @@ footer { text-align: center; padding: 24px; }
 .page-actions { display: flex; justify-content: space-between; }
 .page-actions button { border: 0; background: var(--card); border-radius: 8px; width: 28px; height: 28px; font-size: 14px; }
 .page-actions button:disabled { opacity: .3; cursor: default; }
+
+/* Decrease / Increase switch */
+.dir-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+.dir-switch button { border: 1.5px solid var(--card-border); background: var(--chip); border-radius: 12px; padding: 12px; font-weight: 800; font-size: 15px; }
+.dir-switch button.on.down { background: #16a34a; border-color: #16a34a; color: #fff; }
+.dir-switch button.on.up { background: #9333ea; border-color: #9333ea; color: #fff; }
+
+/* Live estimate */
+.estimate { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 14px 16px; border-radius: 14px; background: var(--chip); border: 1.5px solid var(--accent); transition: opacity .2s; }
+.estimate.loading { opacity: .6; }
+.estimate > div:not(.arrow):not(.delta):not(.full) { display: flex; flex-direction: column; font-size: 12px; }
+.estimate b { font-size: 19px; }
+.estimate .delta { margin-left: auto; }
+.estimate .full { width: 100%; }
+.chip .pct { font-size: 12px; opacity: .65; }
