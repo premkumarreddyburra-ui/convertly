@@ -17,7 +17,7 @@ function useHashRoute() {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState(localStorage.getItem('cv_theme') || 'glass');
+  const [theme, setTheme] = useState('light'); // always opens in Light; user can switch after
   const [user, setUser] = useState(() => JSON.parse(localStorage.getItem('cv_user') || 'null'));
   const [auth, setAuth] = useState(null); // 'signin' | 'signup' | null
   const [menu, setMenu] = useState(false);
@@ -25,7 +25,7 @@ export default function App() {
   const route = useHashRoute();
   const tool = TOOLS.find((t) => t.id === route);
 
-  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('cv_theme', theme); }, [theme]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
 
   const authed = (u) => { setUser(u); localStorage.setItem('cv_user', JSON.stringify(u)); setAuth(null); };
   const signOut = () => { setUser(null); localStorage.removeItem('cv_user'); setMenu(false); };
