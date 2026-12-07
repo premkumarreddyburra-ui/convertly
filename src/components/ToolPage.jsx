@@ -327,7 +327,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
 
   return (
     <section
-      className={`tool-page ${drag ? 'page-drag' : ''}`}
+      className={`tool-page ${tool.kind === 'image' ? 'wide-left' : ''} ${drag ? 'page-drag' : ''}`}
       onDragOver={(e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!drag) setDrag(true); } }}
       onDragLeave={(e) => { if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) setDrag(false); }}
       onDrop={(e) => { e.preventDefault(); setDrag(false); if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); }}
@@ -518,7 +518,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                   <span><b>{drag ? 'Drop to add these images' : 'Add images'}</b><small className="muted">Click to choose, or drag and drop images here</small></span>
                 </div>
               )}
-              {files.length > 1 && <div className="muted small">Click an image to open it and set its own size on the left. Each image is compressed separately.</div>}
+              {files.length > 1 && <div className="muted small">Click an image to open it. Its settings are on the left.</div>}
               {files.map((f, i) => {
                 const k = keys[i]; const e = ests[k]; const res = results[i]; const open = i === ci;
                 const removeAt = (ev) => {
@@ -539,7 +539,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                       <div className="acc-body">
                         {res ? (
                           <>
-                            <CompareSlider before={res.before} after={res.after} beforeLabel={`Before · ${fmtBytes(f.size)}`} afterLabel={`After · ${fmtBytes(res.blob.size)}`} />
+                            <CompareSlider maxH={270} before={res.before} after={res.after} beforeLabel={`Before · ${fmtBytes(f.size)}`} afterLabel={`After · ${fmtBytes(res.blob.size)}`} />
                             <div className="stats">
                               <div><span className="muted">Original</span><b>{fmtBytes(f.size)}</b></div>
                               <div className="arrow">→</div>
@@ -552,7 +552,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                         ) : (
                           <>
                             {urlOf(i) && estPreview && e ? (
-                              <CompareSlider before={urlOf(i)} after={estPreview} beforeLabel={`Before · ${fmtBytes(f.size)}`} afterLabel={`Preview · ${fmtBytes(e.size)}`} />
+                              <CompareSlider maxH={270} before={urlOf(i)} after={estPreview} beforeLabel={`Before · ${fmtBytes(f.size)}`} afterLabel={`Preview · ${fmtBytes(e.size)}`} />
                             ) : urlOf(i) ? (
                               <div className="preview-only"><img src={urlOf(i)} alt="" /></div>
                             ) : null}

@@ -167,7 +167,7 @@ html[data-theme='glass'] .err { color: #ffd0da; }
 
 .compare-wrap { display: flex; flex-direction: column; gap: 10px; }
 .compare {
-  position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 560px; overflow: hidden; border-radius: 14px; user-select: none; cursor: ew-resize;
+  position: relative; margin: 0 auto; overflow: hidden; border-radius: 14px; user-select: none; cursor: ew-resize;
   background: repeating-conic-gradient(rgba(127,127,127,.18) 0 25%, transparent 0 50%) 50% / 20px 20px;
 }
 .cmp-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform-origin: center; pointer-events: none; }
@@ -294,7 +294,7 @@ html[data-theme='glass'] .fname .good { color: #86efac; } html[data-theme='glass
 .acc-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; animation: open .2s ease-out; }
 @keyframes open { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) { .acc-body { animation: none; } }
-.acc-body .compare { max-height: 420px; }
+
 .pane > input[type='file'] + .options { margin-top: 0; }
 
 /* Add images (top of list) — click or drop */
@@ -306,3 +306,16 @@ html[data-theme='glass'] .fname .good { color: #86efac; } html[data-theme='glass
 .add-drop small { font-size: 13px; }
 .add-plus { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 20px; font-weight: 800; background: linear-gradient(135deg, var(--accent), var(--accent2)); flex: none; }
 .page-drag .workspace { outline: 2px dashed var(--accent); outline-offset: 8px; border-radius: 20px; }
+
+/* Image tools: wider settings column, image preview fits the photo */
+.wide-left .workspace { grid-template-columns: minmax(400px, 520px) minmax(0, 1fr); }
+.acc-body .preview-only img { max-height: 340px; }
+.acc-row { padding: 8px 12px; }
+@media (max-width: 900px) { .wide-left .workspace { grid-template-columns: 1fr; } }
+.acc-body { gap: 8px; }
+.acc-body .compare-wrap { gap: 4px; }
+.acc-body .estimate { padding: 8px 12px; gap: 10px; }
+.acc-body .estimate b { font-size: 16px; }
+.acc-body .estimate .full { width: auto; flex: 1 1 100%; font-size: 12px; }
+.acc-body .preview-only img { max-height: 270px; }
+.acc .add-drop { padding: 10px 14px; }
