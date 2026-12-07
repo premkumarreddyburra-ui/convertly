@@ -1,0 +1,155 @@
+import { loadImage, canvasToBlob } from './util.js';
+
+export const IMAGE_FORMATS = {
+  jpg: { mime: 'image/jpeg', label: 'JPG', lossy: true },
+  png: { mime: 'image/png', label: 'PNG', lossy: false },
+  webp: { mime: 'image/webp', label: 'WEBP', lossy: true },
+};
+
+// Decode any browser-readable image (JPG, PNG, WEBP, GIF first frame, BMP, SVG, AVIF…)
+export async function decodeImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    if ('createImageBitmap' in window && file.type !== 'image/svg+xml') {
+      try { return await createImageBitmap(file); } catch { /* fall through */ }
+    }
+    return await loadImage(url);
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+// High-quality resample: halve repeatedly when shrinking a lot, to avoid aliasing.
+export function drawScaled(src, w, h, background) {
+  w = Math.max(1, Math.round(w));
+  h = Math.max(1, Math.round(h));
+  let cur = src;
+  let cw = src.width, ch = src.height;
+  while (cw / 2 >= w && ch / 2 >= h) {
+    const c = document.createElement('canvas');
+    c.width = Math.round(cw / 2); c.height = Math.round(ch / 2);
+    const x = c.getContext('2d');
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(cur, 0, 0, c.width, c.height);
+    cur = c; cw = c.width; ch = c.height;
+  }
+  const out = document.createElement('canvas');
+  out.width = w; out.height = h;
+  const ctx = out.getContext('2d');
+  if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, w, h); }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cur, 0, 0, w, h);
+  return out;
+}
+
+async function encode(src, scale, fmt, q) {
+  const f = IMAGE_FORMATS[fmt];
+  const c = drawScaled(src, src.width * scale, src.height * scale, fmt === 'jpg' ? '#ffffff' : null);
+  const blob = await canvasToBlob(c, f.mime, f.lossy ? q : undefined);
+  return { blob, width: c.width, height: c.height, quality: q, scale };
+}
+
+// Largest quality at this scale whose output fits under target.
+async function bestQualityUnder(src, scale, fmt, target) {
+  let lo = 0.05, hi = 0.95, best = null;
+  const top = await encode(src, scale, fmt, hi);
+  if (top.blob.size <= target) return top;
+  for (let i = 0; i < 7; i++) {
+    const mid = (lo + hi) / 2;
+    const r = await encode(src, scale, fmt, mid);
+    if (r.blob.size <= target) { best = r; lo = mid; } else hi = mid;
+  }
+  return best;
+}
+
+// Pad a JPEG with COM segments so it reaches an exact byte size (pixels untouched).
+async function padJpeg(blob, target) {
+  const extra = target - blob.size;
+  if (extra < 4) return blob;
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const parts = [buf.slice(0, 2)];
+  let left = extra;
+  while (left >= 4) {
+    const payload = Math.min(65533, left - 4);
+    const seg = new Uint8Array(payload + 4);
+    seg[0] = 0xff; seg[1] = 0xfe;
+    seg[2] = ((payload + 2) >> 8) & 0xff; seg[3] = (payload + 2) & 0xff;
+    parts.push(seg);
+    left -= payload + 4;
+  }
+  parts.push(buf.slice(2));
+  return new Blob(parts, { type: 'image/jpeg' });
+}
+
+/**
+ * Process an image.
+ * opts: { format, targetBytes?, maxDim?, scalePct?, exact? }
+ * - No target: best quality (q 0.9) at requested dimensions.
+ * - Target below current size: keep dimensions while quality stays high, then shrink dimensions.
+ * - Target above current size: max quality, then upscale dimensions to approach target, then pad (JPG) to hit it exactly.
+ */
+export async function processImage(file, opts, onProgress = () => {}) {
+  const src = await decodeImage(file);
+  const fmt = opts.format;
+  let base = 1;
+  if (opts.scalePct && opts.scalePct !== 100) base = opts.scalePct / 100;
+  if (opts.maxDim) base = Math.min(base, opts.maxDim / Math.max(src.width, src.height));
+
+  const target = opts.targetBytes;
+  let r;
+  if (!target) {
+    onProgress(0.5);
+    r = await encode(src, base, fmt, 0.9);
+  } else if (!IMAGE_FORMATS[fmt].lossy) {
+    // PNG: only dimensions change size.
+    r = await fitByScale(src, fmt, target, base, onProgress);
+  } else {
+    const probe = await encode(src, base, fmt, 0.95);
+    if (probe.blob.size > target) {
+      // Reduce. Prefer keeping resolution while quality >= 0.5
+      const scales = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.22, 0.15, 0.1, 0.06];
+      for (let i = 0; i < scales.length; i++) {
+        onProgress((i + 1) / scales.length);
+        const cand = await bestQualityUnder(src, base * scales[i], fmt, target);
+        if (cand && (cand.quality >= 0.5 || i === scales.length - 1)) { r = cand; break; }
+        if (cand && !r) r = cand; // keep a fallback
+      }
+      r = r || (await encode(src, base * 0.05, fmt, 0.3));
+    } else {
+      // Increase: upscale until close to target at top quality.
+      r = probe;
+      let lo = 1, hi = 1;
+      while (hi < 8) {
+        hi *= 1.6;
+        const t = await encode(src, base * hi, fmt, 0.95);
+        if (t.blob.size > target) break;
+        r = t; lo = hi;
+      }
+      for (let i = 0; i < 6; i++) {
+        onProgress(0.5 + i / 12);
+        const mid = (lo + hi) / 2;
+        const t = await encode(src, base * mid, fmt, 0.95);
+        if (t.blob.size <= target) { r = t; lo = mid; } else hi = mid;
+      }
+    }
+    if (opts.exact !== false && fmt === 'jpg' && r.blob.size < target && opts.pad) {
+      r = { ...r, blob: await padJpeg(r.blob, target) };
+    }
+  }
+  onProgress(1);
+  return { ...r, srcWidth: src.width, srcHeight: src.height };
+}
+
+async function fitByScale(src, fmt, target, base, onProgress) {
+  let lo = 0.02, hi = 6, best = null;
+  const first = await encode(src, base, fmt);
+  if (first.blob.size <= target) { best = first; lo = 1; } else hi = 1;
+  for (let i = 0; i < 9; i++) {
+    onProgress(i / 9);
+    const mid = (lo + hi) / 2;
+    const t = await encode(src, base * mid, fmt);
+    if (t.blob.size <= target) { best = t; lo = mid; } else hi = mid;
+  }
+  return best || encode(src, base * 0.02, fmt);
+}
