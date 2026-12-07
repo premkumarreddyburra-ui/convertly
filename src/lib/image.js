@@ -7,7 +7,17 @@ export const IMAGE_FORMATS = {
 };
 
 // Decode any browser-readable image (JPG, PNG, WEBP, GIF first frame, BMP, SVG, AVIF…)
+export const isHeic = (f) => /image\/hei[cf]/i.test(f.type) || /\.(heic|heif)$/i.test(f.name || '');
+
+// iPhone HEIC/HEIF -> PNG blob (only Safari decodes HEIC natively)
+export async function heicToBlob(file) {
+  const { default: heic2any } = await import('heic2any');
+  const out = await heic2any({ blob: file, toType: 'image/png' });
+  return Array.isArray(out) ? out[0] : out;
+}
+
 export async function decodeImage(file) {
+  if (isHeic(file)) file = await heicToBlob(file);
   const url = URL.createObjectURL(file);
   try {
     if ('createImageBitmap' in window && file.type !== 'image/svg+xml') {
@@ -98,6 +108,13 @@ export async function processImage(file, opts, onProgress = () => {}) {
 
   const target = opts.targetBytes;
   let r;
+  if (opts.fixed) {
+    // Exact pixel size (forms): only quality changes; pad up to the minimum size.
+    r = (target && (await bestQualityUnder(src, 1, 'jpg', target))) || (await encode(src, 1, 'jpg', 0.05));
+    if (opts.minBytes && r.blob.size < opts.minBytes) r = { ...r, blob: await padJpeg(r.blob, opts.minBytes) };
+    onProgress(1);
+    return { ...r, srcWidth: src.width, srcHeight: src.height };
+  }
   if (!target) {
     onProgress(0.5);
     r = await encode(src, base, fmt, 0.9);

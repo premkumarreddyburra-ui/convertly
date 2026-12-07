@@ -227,3 +227,33 @@ html[data-theme='glass'] .menu { background: rgba(60, 40, 140, .75); }
 .docx-render table { border-collapse: collapse; } .docx-render td, .docx-render th { border: 1px solid #999; padding: 4px 6px; }
 
 footer { text-align: center; padding: 24px; }
+
+/* Form photo crop */
+.crop { display: flex; flex-direction: column; gap: 10px; }
+.crop-stage { display: grid; place-items: center; min-height: 380px; border-radius: 14px; padding: 20px;
+  background: repeating-conic-gradient(rgba(127,127,127,.18) 0 25%, transparent 0 50%) 50% / 20px 20px; }
+.crop-holder { width: min(100%, 360px); max-height: 460px; cursor: grab; border-radius: 6px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,.35); outline: 2px solid #fff; }
+.crop-holder:active { cursor: grabbing; }
+.crop-canvas { width: 100%; height: 100%; display: block; image-rendering: auto; }
+.cmp-tools .muted.small { margin-right: auto; }
+.preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.preset { text-align: left; border: 1px solid var(--card-border); background: var(--chip); border-radius: 12px; padding: 10px 12px; }
+.preset b { display: block; font-size: 13px; }
+.preset span { font-size: 12px; color: var(--muted); }
+.preset.on { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.row2 label { font-size: 12px; font-weight: 600; display: flex; flex-direction: column; gap: 4px; }
+.row2 input { padding: 9px 10px; border-radius: 10px; border: 1px solid var(--card-border); background: var(--input); }
+.note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+/* PDF page grid */
+.grid-head { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+.grid-head .btn { margin-left: auto; }
+.pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 12px; max-height: 560px; overflow: auto; padding: 2px; }
+.page-card { background: var(--chip); border: 1px solid var(--card-border); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.page-thumb { height: 150px; display: grid; place-items: center; overflow: hidden; }
+.page-thumb img { max-width: 100%; max-height: 140px; box-shadow: 0 2px 8px rgba(0,0,0,.25); background: #fff; transition: transform .2s; }
+.page-no { font-size: 12px; font-weight: 700; text-align: center; }
+.page-actions { display: flex; justify-content: space-between; }
+.page-actions button { border: 0; background: var(--card); border-radius: 8px; width: 28px; height: 28px; font-size: 14px; }
+.page-actions button:disabled { opacity: .3; cursor: default; }

@@ -16,10 +16,12 @@
     "docx": "^9.16.2",
     "gifenc": "^1.0.3",
     "gifuct-js": "^2.1.2",
+    "heic2any": "^0.0.4",
     "html2pdf.js": "^0.14.0",
     "jspdf": "^4.2.1",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.1",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

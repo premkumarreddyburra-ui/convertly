@@ -3,7 +3,10 @@ import JSZip from 'jszip';
 import CompareSlider from './CompareSlider.jsx';
 import SizeTarget from './SizeTarget.jsx';
 import { fmtBytes, baseName, download } from '../lib/util.js';
-import { processImage, IMAGE_FORMATS } from '../lib/image.js';
+import { processImage, IMAGE_FORMATS, isHeic, heicToBlob, decodeImage } from '../lib/image.js';
+import { FORM_PRESETS, renderCrop } from '../lib/forms.js';
+import FormCrop from './FormCrop.jsx';
+import PageGrid from './PageGrid.jsx';
 
 const VIDEO_OUT = { mp4: 'MP4 (H.264)', webm: 'WEBM (VP8)', mov: 'MOV', mkv: 'MKV', avi: 'AVI', mp3: 'MP3 (audio only)' };
 const url = (b) => URL.createObjectURL(b);
@@ -14,6 +17,10 @@ function defaults(tool) {
     case 'compress-image': return { format: 'keep', target: null, scalePct: 100, pad: true };
     case 'resize-image': return { format: 'keep', target: null, scalePct: 100, pad: true };
     case 'convert-image': return { format: 'png', target: null, scalePct: 100, pad: true };
+    case 'heic-to-jpg': return { format: 'jpg', target: null, scalePct: 100, pad: true };
+    case 'form-photo': { const p = FORM_PRESETS[0]; return { preset: p.id, w: p.w, h: p.h, min: p.min, max: p.max, zoom: 1, ox: 0, oy: 0, whiten: false }; }
+    case 'merge-pdf': case 'organize-pdf': return { out: 'one' };
+    case 'split-pdf': return { out: 'each' };
     case 'compress-pdf': return { target: null };
     case 'pdf-to-jpg': return { format: 'jpg', dpi: 150 };
     case 'jpg-to-pdf': return { pageSize: 'fit' };
@@ -55,10 +62,28 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   const [error, setError] = useState('');
   const [drag, setDrag] = useState(false);
   const [vidMeta, setVidMeta] = useState(null);
+  const [srcImg, setSrcImg] = useState(null); // decoded image for the form cropper
+  const [beforeUrl, setBeforeUrl] = useState(null); // displayable original (HEIC converted)
+  const [pdfPages, setPdfPages] = useState(null); // { pages, sources }
   const inputRef = useRef(null);
   const set = (k) => (v) => setOpt((o) => ({ ...o, [k]: v }));
 
-  useEffect(() => { setFiles([]); setResults([]); setOpt(defaults(tool)); setError(''); }, [tool.id]);
+  useEffect(() => { setFiles([]); setResults([]); setOpt(defaults(tool)); setError(''); setPdfPages(null); setSrcImg(null); }, [tool.id]);
+
+  // Prepare previews whenever the file list changes.
+  useEffect(() => {
+    let live = true;
+    setBeforeUrl(null);
+    if (!files.length) { setPdfPages(null); setSrcImg(null); return; }
+    const f = files[0];
+    if (isHeic(f)) heicToBlob(f).then((b) => live && setBeforeUrl(url(b))).catch(() => live && setError('Could not read this HEIC file.'));
+    if (tool.kind === 'form') decodeImage(f).then((img) => live && setSrcImg(img)).catch((e) => live && setError(e.message));
+    if (tool.kind === 'pdf-organize') {
+      setStatus('Reading pages…');
+      import('../lib/pdforg.js').then(({ loadPages }) => loadPages(files)).then((r) => live && setPdfPages(r)).catch(() => live && setError('Could not read this PDF. It may be damaged or password-protected.'));
+    }
+    return () => { live = false; };
+  }, [files, tool.kind]);
 
   const addFiles = (list) => {
     const arr = [...list].filter(Boolean);
@@ -77,7 +102,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
   });
 
   const totalIn = files.reduce((s, f) => s + f.size, 0);
-  const firstUrl = useMemo(() => (files[0] ? url(files[0]) : null), [files]);
+  const firstUrl = useMemo(() => (files[0] ? (isHeic(files[0]) ? beforeUrl : url(files[0])) : null), [files, beforeUrl]);
 
   async function run() {
     setBusy(true); setError(''); setResults([]); setProgress(0); setStatus('Working…');
@@ -92,8 +117,21 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
           const format = opt.format === 'keep' ? fmtFromMime(f.type) : opt.format;
           const r = await processImage(f, { format, targetBytes: opt.target, scalePct: opt.scalePct, pad: opt.pad },
             (p) => prog((i + p) / files.length));
-          out.push({ name: `${baseName(f.name)}.${format}`, blob: r.blob, inSize: f.size, before: url(f), after: url(r.blob), cmp: 'image', info: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}` });
+          out.push({ name: `${baseName(f.name)}.${format}`, blob: r.blob, inSize: f.size, before: isHeic(f) ? url(await heicToBlob(f)) : url(f), after: url(r.blob), cmp: 'image', info: `${r.srcWidth}×${r.srcHeight} → ${r.width}×${r.height}` });
         }
+      } else if (k === 'form') {
+        setStatus('Fitting your photo to the size and KB range…');
+        const canvas = renderCrop(srcImg, opt);
+        const png = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+        const res = await processImage(new File([png], 'crop.png', { type: 'image/png' }), { format: 'jpg', fixed: true, targetBytes: opt.max * 1024, minBytes: opt.min * 1024 }, prog);
+        out.push({ name: `${baseName(files[0].name)}-${opt.w}x${opt.h}.jpg`, blob: res.blob, inSize: files[0].size, before: firstUrl, after: url(res.blob), cmp: 'image', info: `${opt.w}×${opt.h}px · needs ${opt.min}–${opt.max} KB · ${res.blob.size >= opt.min * 1024 && res.blob.size <= opt.max * 1024 ? '✓ within range' : '⚠ outside range'}` });
+      } else if (k === 'pdf-organize') {
+        const { organizePdf } = await import('../lib/pdforg.js');
+        if (!pdfPages?.pages.length) throw new Error('No pages left to save.');
+        setStatus('Building PDF…');
+        const parts = await organizePdf(pdfPages.sources, pdfPages.pages, opt.out, prog);
+        const { firstPagePreview } = await import('../lib/pdf.js');
+        for (const p of parts) out.push({ name: `${baseName(files[0].name)}${tool.id === 'merge-pdf' && files.length > 1 ? '-merged' : ''}${p.suffix}.pdf`, blob: p.blob, inSize: parts.length === 1 ? totalIn : undefined, preview: parts.length <= 30 ? await firstPagePreview(new File([p.blob], 'x.pdf'), 1) : null, icon: '📄' });
       } else if (k === 'pdf-resize') {
         const { resizePdf, firstPagePreview } = await import('../lib/pdf.js');
         setStatus('Re-rendering pages and searching for the best quality at your size…');
@@ -229,6 +267,31 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                   <Seg value={opt.scalePct} onChange={set('scalePct')} options={[[25, '25%'], [50, '50%'], [75, '75%'], [100, 'Original'], [150, '150%'], [200, '2×'], [400, '4×']]} />
                 </Field>
               )}
+              {tool.kind === 'form' && <>
+                <Field label="Preset">
+                  <div className="preset-grid">
+                    {FORM_PRESETS.map((p) => (
+                      <button key={p.id} className={`preset ${opt.preset === p.id ? 'on' : ''}`}
+                        onClick={() => setOpt((o) => ({ ...o, preset: p.id, w: p.w, h: p.h, min: p.min, max: p.max, whiten: p.kind === 'sign', zoom: 1, ox: 0, oy: 0 }))}>
+                        <b>{p.label}</b><span>{p.id === 'custom' ? 'Set your own' : `${p.w}×${p.h}px · ${p.min}–${p.max} KB`}</span>
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+                <div className="row2">
+                  <label>Width (px)<input type="number" min="20" value={opt.w} onChange={(e) => setOpt((o) => ({ ...o, preset: 'custom', w: Math.max(20, +e.target.value || 20) }))} /></label>
+                  <label>Height (px)<input type="number" min="20" value={opt.h} onChange={(e) => setOpt((o) => ({ ...o, preset: 'custom', h: Math.max(20, +e.target.value || 20) }))} /></label>
+                  <label>Min size (KB)<input type="number" min="0" value={opt.min} onChange={(e) => setOpt((o) => ({ ...o, preset: 'custom', min: Math.max(0, +e.target.value || 0) }))} /></label>
+                  <label>Max size (KB)<input type="number" min="1" value={opt.max} onChange={(e) => setOpt((o) => ({ ...o, preset: 'custom', max: Math.max(1, +e.target.value || 1) }))} /></label>
+                </div>
+                <label className="check"><input type="checkbox" checked={opt.whiten} onChange={(e) => set('whiten')(e.target.checked)} /> Clean white background (best for signatures on paper)</label>
+                <div className="note">Always check the exact size rule on the form you're filling. 1 cm at 300 DPI ≈ 118 px.</div>
+              </>}
+              {tool.kind === 'pdf-organize' && (
+                <Field label="Save as">
+                  <Seg value={opt.out} onChange={set('out')} options={[['one', 'One PDF'], ['each', 'One PDF per page (ZIP)']]} />
+                </Field>
+              )}
               {tool.kind === 'pdf-to-img' && <>
                 <Field label="Format"><Seg value={opt.format} onChange={set('format')} options={[['jpg', 'JPG'], ['png', 'PNG']]} /></Field>
                 <Field label="Quality (DPI)"><Seg value={opt.dpi} onChange={set('dpi')} options={[[72, '72 · small'], [150, '150 · standard'], [300, '300 · print']]} /></Field>
@@ -273,7 +336,7 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 </>}
               </>}
 
-              <button className="btn primary wide go" disabled={busy || !files.length} onClick={run}>
+              <button className="btn primary wide go" disabled={busy || !files.length || (tool.kind === 'form' && !srcImg) || (tool.kind === 'pdf-organize' && !pdfPages)} onClick={run}>
                 {busy ? 'Working…' : `${tool.title} →`}
               </button>
               {busy && (
@@ -288,7 +351,12 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
         </div>
 
         <div className="card pane result">
-          {!results.length && (
+          {tool.kind === 'form' && srcImg && !results.length && <FormCrop img={srcImg} opt={opt} setOpt={setOpt} />}
+          {tool.kind === 'pdf-organize' && files.length > 0 && !results.length && (
+            pdfPages ? <PageGrid pages={pdfPages.pages} setPages={(fn) => setPdfPages((d) => ({ ...d, pages: typeof fn === 'function' ? fn(d.pages) : fn }))} />
+              : <div className="empty"><div className="empty-art">⏳</div><div>Reading pages…</div></div>
+          )}
+          {!results.length && !(tool.kind === 'form' && srcImg) && !(tool.kind === 'pdf-organize' && files.length) && (
             files.length && firstUrl && (tool.accept.startsWith('image') || tool.accept.startsWith('video')) ? (
               <div className="preview-only">
                 {tool.accept.startsWith('video') ? <video src={firstUrl} controls muted playsInline /> : <img src={firstUrl} alt="" />}
@@ -300,6 +368,9 @@ export default function ToolPage({ tool, onBack, user, onNeedAuth }) {
                 <div>Your result will appear here with a <b>before / after</b> slider.</div>
               </div>
             )
+          )}
+          {r && (tool.kind === 'form' || tool.kind === 'pdf-organize') && (
+            <button className="btn link back-edit" onClick={() => setResults([])}>← Back to editing</button>
           )}
           {r && <>
             {r.cmp ? (

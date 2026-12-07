@@ -86,6 +86,7 @@ export default function App() {
               <div className="hero-cta">
                 <a className="btn primary lg" href="#/compress-image">Compress an image</a>
                 <a className="btn ghost lg" href="#/compress-pdf">Compress a PDF</a>
+                <a className="btn ghost lg" href="#/form-photo">Photo for forms</a>
               </div>
             </section>
 
